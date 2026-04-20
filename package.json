@@ -1,0 +1,116 @@
+{
+  "name": "translation-center-app",
+  "version": "0.2.0",
+  "description": "Translation Center — local-network desktop application",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && nodemon --watch electron --ext js --exec electron .\"",
+    "build": "vite build && electron-builder --win && electron-rebuild -f -w better-sqlite3",
+    "build:mac": "vite build && electron-builder --mac",
+    "rebuild:native": "electron-rebuild -f -w better-sqlite3",
+    "dev:mac": "npm run rebuild:native && npm run dev",
+    "preview": "vite preview",
+    "electron": "electron .",
+    "server": "node electron/server.js",
+    "postinstall": "electron-rebuild -f -w better-sqlite3"
+  },
+  "keywords": [],
+  "author": "Translation Center",
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "better-sqlite3": "^11.10.0",
+    "chokidar": "^5.0.0",
+    "cors": "^2.8.5",
+    "docx": "^9.6.1",
+    "exceljs": "^4.4.0",
+    "express": "^4.18.3",
+    "i18next": "^23.11.3",
+    "mammoth": "^1.7.2",
+    "multer": "^1.4.5-lts.1",
+    "pdfjs-dist": "^5.6.205",
+    "pdfkit": "^0.15.0",
+    "react-i18next": "^14.1.2",
+    "socket.io": "^4.7.5",
+    "socket.io-client": "^4.7.5"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^3.7.2",
+    "@vitejs/plugin-react": "^4.3.1",
+    "concurrently": "^8.2.2",
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.3",
+    "nodemon": "^3.1.14",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.23.1",
+    "recharts": "^2.12.7",
+    "vite": "^5.2.11",
+    "wait-on": "^7.2.0"
+  },
+  "build": {
+    "appId": "com.translationcenter.desktop.v2",
+    "productName": "Translation Center Desktop",
+    "executableName": "TranslationCenterDesktop",
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/better-sqlite3/**",
+      "node_modules/sharp/**"
+    ],
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "node_modules/**/*",
+      "!node_modules/.cache/**/*",
+      "!node_modules/.bin/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "storage",
+        "to": "storage",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "include": "build/installer.nsh",
+      "installerLanguages": [
+        "en_US",
+        "ar",
+        "fr_FR"
+      ],
+      "language": "1033",
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Translation Center Desktop",
+      "uninstallDisplayName": "Translation Center Desktop",
+      "artifactName": "TranslationCenterDesktop-Setup-${version}.exe"
+    },
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.productivity"
+    }
+  }
+}

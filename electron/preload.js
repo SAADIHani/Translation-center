@@ -1,0 +1,31 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('electronAPI', {
+  platform: process.platform,
+
+  // Open system file-picker dialog
+  openFile: (filters) => ipcRenderer.invoke('dialog:openFile', filters),
+
+  // Open a file in the system's default app (Word, LibreOffice, Preview…)
+  openInWord: (absPath) => ipcRenderer.invoke('shell:openFile', absPath),
+
+  // Open a folder in Explorer / Finder
+  openFolder: (absFolderPath) => ipcRenderer.invoke('shell:openFolder', absFolderPath),
+
+  // Watch a translation file for external saves, returns { ok, error }
+  watchFile: (taskId, absPath) => ipcRenderer.invoke('file:watch', taskId, absPath),
+
+  // Stop watching
+  unwatchFile: (taskId) => ipcRenderer.invoke('file:unwatch', taskId),
+
+  // Listen for file-changed events pushed from main
+  onFileChanged: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('file:changed', handler);
+    // Return a cleanup function
+    return () => ipcRenderer.removeListener('file:changed', handler);
+  },
+
+  getActivationInfo: () => ipcRenderer.invoke('activation:get-info'),
+  validateActivationKey: (key) => ipcRenderer.invoke('activation:validate-key', key),
+});

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+release/
+tmp/
+.DS_Store
+storage/.DS_Store
+translation_center.db

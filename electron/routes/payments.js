@@ -1,0 +1,38 @@
+const router = require('express').Router();
+const { getDb } = require('../db');
+const { requireAuth } = require('../middleware');
+
+router.use(requireAuth);
+
+router.get('/', (_req, res) => {
+  res.json(getDb().prepare(`
+    SELECT
+      p.*,
+      u.name  AS confirmed_by_name,
+      t.client_name,
+      t.status AS task_status,
+      t.total_price,
+      COALESCE(tp.total_paid, 0) as payments_total,
+      CASE WHEN COALESCE(tp.total_paid, 0) > 0 THEN COALESCE(tp.total_paid, 0) ELSE COALESCE(t.advance_amount, 0) END as credited_paid,
+      CASE WHEN t.total_price > CASE WHEN COALESCE(tp.total_paid, 0) > 0 THEN COALESCE(tp.total_paid, 0) ELSE COALESCE(t.advance_amount, 0) END THEN t.total_price - CASE WHEN COALESCE(tp.total_paid, 0) > 0 THEN COALESCE(tp.total_paid, 0) ELSE COALESCE(t.advance_amount, 0) END ELSE 0 END as remaining_amount,
+      t.created_at AS task_created_at,
+      t.source_language,
+      t.target_language,
+      a.name AS assigned_to_name
+    FROM payments p
+    LEFT JOIN users u  ON p.confirmed_by  = u.id
+    LEFT JOIN tasks t  ON p.task_id       = t.id
+    LEFT JOIN users a  ON t.assigned_to   = a.id
+    LEFT JOIN (
+      SELECT task_id, SUM(amount) as total_paid
+      FROM payments GROUP BY task_id
+    ) tp ON tp.task_id = t.id
+    ORDER BY p.confirmed_at DESC
+  `).all());
+});
+
+router.get('/by-task/:taskId', (req, res) => {
+  res.json(getDb().prepare('SELECT * FROM payments WHERE task_id=?').all(req.params.taskId));
+});
+
+module.exports = router;
