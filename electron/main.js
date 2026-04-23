@@ -164,5 +164,5 @@ ipcMain.handle('activation:get-info', async () => {
 });
 
 ipcMain.handle('activation:validate-key', async (_event, key) => {
-  return ActivationManager.setActivationKey(String(key || '').trim().toUpperCase());
+  return ActivationManager.setActivationKey(String(key || '').trim());
 });

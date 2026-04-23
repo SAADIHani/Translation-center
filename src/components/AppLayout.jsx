@@ -6,7 +6,7 @@ import { useSocket } from '../context/SocketContext';
 
 export default function AppLayout() {
   const { t } = useTranslation();
-  const { user, logout, updateLanguage } = useAuth();
+  const { user, logout } = useAuth();
   const { overdueCount } = useSocket();
   const navigate = useNavigate();
 
@@ -14,8 +14,8 @@ export default function AppLayout() {
 
   const navItems = [
     { to: '/', icon: '⊞', label: t('nav.dashboard'), end: true, roles: ['admin'] },
-    { to: '/tasks', icon: '📋', label: t('nav.tasks'), roles: ['admin','reception','translator','senior'] },
-    { to: '/tasks/new', icon: '➕', label: t('nav.newTask'), roles: ['admin','reception'] },
+    { to: '/tasks', icon: '📋', label: t('nav.tasks'), end: true, roles: ['admin','reception','translator','senior'] },
+    { to: '/tasks/new', icon: '➕', label: t('nav.newTask'), end: true, roles: ['admin','reception'] },
     { to: '/validation-queue', icon: '🔍', label: t('nav.validationQueue'), roles: ['senior','admin','reception'] },
     { to: '/users', icon: '👥', label: t('nav.users'), roles: ['admin'] },
     { to: '/caisse', icon: '💰', label: t('nav.caisse'), roles: ['admin'] },
@@ -52,25 +52,6 @@ export default function AppLayout() {
         </nav>
 
         <div className="sidebar-bottom">
-          {/* Language switcher — accessible from any page */}
-          <div style={{ display: 'flex', gap: 4, padding: '6px 10px 10px' }}>
-            {['en', 'ar', 'fr'].map(lang => (
-              <button
-                key={lang}
-                className="btn btn-ghost btn-sm"
-                style={{
-                  flex: 1, padding: '4px 0', fontSize: 11, fontWeight: 700, justifyContent: 'center', textAlign: 'center',
-                  background: user?.preferred_language === lang ? 'var(--accent-soft)' : undefined,
-                  color: user?.preferred_language === lang ? 'var(--accent)' : undefined,
-                  borderColor: user?.preferred_language === lang ? 'var(--accent)' : undefined,
-                }}
-                onClick={() => updateLanguage(lang)}
-              >
-                {lang.toUpperCase()}
-              </button>
-            ))}
-          </div>
-
           <div className="sidebar-user">
             <div className="sidebar-user-avatar">{initials}</div>
             <div className="sidebar-user-info">

@@ -19,6 +19,7 @@ export default function DashboardPage() {
   const { t } = useTranslation();
   const { overdueCount, subscribe } = useSocket();
   const navigate = useNavigate();
+  const currency = t('common.currency');
   const [overview, setOverview] = useState(null);
   const [recentTasks, setRecentTasks] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -167,7 +168,7 @@ export default function DashboardPage() {
             <div>
               <div className="stat-label">{t('dashboard.totalPayments')}</div>
               <div className="stat-value">{(overview?.totalPayments ?? 0).toLocaleString()}</div>
-              <div className="stat-sub">DA</div>
+              <div className="stat-sub">{currency}</div>
             </div>
           </div>
           <div className="stat-card">

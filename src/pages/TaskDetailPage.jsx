@@ -12,6 +12,7 @@ export default function TaskDetailPage() {
   const { user } = useAuth();
   const { addToast, subscribe } = useSocket();
   const navigate = useNavigate();
+  const currency = t('common.currency');
 
   const [task, setTask] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -230,13 +231,13 @@ export default function TaskDetailPage() {
                 {isAdminOrReception && (
                   <InfoRow label={t('tasks.advance')} value={
                     task.advance_confirmed
-                      ? <span style={{ color: 'var(--green)', fontWeight: 600 }}>✓ {task.advance_amount?.toLocaleString()} DA</span>
-                      : <span style={{ color: 'var(--yellow)' }}>{task.advance_amount?.toLocaleString()} DA {t('tasks.pending')}</span>
+                      ? <span style={{ color: 'var(--green)', fontWeight: 600 }}>✓ {task.advance_amount?.toLocaleString()} {currency}</span>
+                      : <span style={{ color: 'var(--yellow)' }}>{task.advance_amount?.toLocaleString()} {currency} {t('tasks.pending')}</span>
                   } />
                 )}
-                {isAdminOrReception && <InfoRow label={t('tasks.totalPrice')} value={`${(task.total_price || 0).toLocaleString()} DA`} />}
-                {isAdminOrReception && <InfoRow label={t('tasks.paidTotal')} value={`${(task.credited_paid || task.payments_total || 0).toLocaleString()} DA`} />}
-                {isAdminOrReception && <InfoRow label={t('tasks.remaining')} value={<span style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)', fontWeight: 600 }}>{(task.remaining_amount || 0).toLocaleString()} DA</span>} />}
+                {isAdminOrReception && <InfoRow label={t('tasks.totalPrice')} value={`${(task.total_price || 0).toLocaleString()} ${currency}`} />}
+                {isAdminOrReception && <InfoRow label={t('tasks.paidTotal')} value={`${(task.credited_paid || task.payments_total || 0).toLocaleString()} ${currency}`} />}
+                {isAdminOrReception && <InfoRow label={t('tasks.remaining')} value={<span style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)', fontWeight: 600 }}>{(task.remaining_amount || 0).toLocaleString()} {currency}</span>} />}
               </div>
               {task.notes && (
                 <div style={{ marginTop: 16, padding: '10px 14px', background: 'var(--bg-3)', borderRadius: 8 }}>
@@ -305,7 +306,7 @@ export default function TaskDetailPage() {
                         <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{payment.note || '—'}</div>
                       </div>
                       <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--green)' }}>{(payment.amount || 0).toLocaleString()} DA</div>
+                        <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--green)' }}>{(payment.amount || 0).toLocaleString()} {currency}</div>
                         <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{new Date(payment.confirmed_at).toLocaleString()}</div>
                       </div>
                     </div>
@@ -394,7 +395,7 @@ export default function TaskDetailPage() {
                     onChange={e => setPaymentNote(e.target.value)}
                   />
                     <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                      {t('tasks.remaining')}: <span style={{ color: 'var(--yellow)', fontWeight: 700 }}>{(task.remaining_amount || 0).toLocaleString()} DA</span>
+                      {t('tasks.remaining')}: <span style={{ color: 'var(--yellow)', fontWeight: 700 }}>{(task.remaining_amount || 0).toLocaleString()} {currency}</span>
                     </div>
                     <button className="btn btn-primary" onClick={handleConfirmPayment} disabled={actionLoading}>
                       {t('tasks.confirmPayment')}
@@ -421,10 +422,10 @@ export default function TaskDetailPage() {
                     disabled={isFullyPaid}
                   />
                     <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                      {t('tasks.paidTotal')}: <span style={{ color: 'var(--green)', fontWeight: 700 }}>{(task.credited_paid || task.payments_total || 0).toLocaleString()} DA</span>
+                      {t('tasks.paidTotal')}: <span style={{ color: 'var(--green)', fontWeight: 700 }}>{(task.credited_paid || task.payments_total || 0).toLocaleString()} {currency}</span>
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                      {t('tasks.remaining')}: <span style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)', fontWeight: 700 }}>{(task.remaining_amount || 0).toLocaleString()} DA</span>
+                      {t('tasks.remaining')}: <span style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)', fontWeight: 700 }}>{(task.remaining_amount || 0).toLocaleString()} {currency}</span>
                     </div>
                     <button className="btn btn-secondary" onClick={handleAddPayment} disabled={actionLoading || isFullyPaid}>
                       {t('tasks.addPayment')}
@@ -450,7 +451,7 @@ export default function TaskDetailPage() {
                     ))}
                   </select>
                   <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                    {t('tasks.remaining')}: <span style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)', fontWeight: 700 }}>{(task.remaining_amount || 0).toLocaleString()} DA</span>
+                    {t('tasks.remaining')}: <span style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)', fontWeight: 700 }}>{(task.remaining_amount || 0).toLocaleString()} {currency}</span>
                   </div>
                   <button className="btn btn-primary" onClick={handleAssign} disabled={actionLoading} style={{ justifyContent: 'center' }}>
                     {t('tasks.assign')}
@@ -531,7 +532,7 @@ export default function TaskDetailPage() {
                     {t('tasks.completeTask')}
                   </button>
                   <div style={{ fontSize: 12, color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)' }}>
-                    {t('tasks.remaining')}: {(task.remaining_amount || 0).toLocaleString()} DA
+                    {t('tasks.remaining')}: {(task.remaining_amount || 0).toLocaleString()} {currency}
                   </div>
                 </div>
               )}
@@ -594,14 +595,17 @@ export default function TaskDetailPage() {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
                 <div>
                   <label className="form-label">{t('tasks.deadline')} *</label>
-                  <input className="input" type="datetime-local" value={editForm.deadline} onChange={e => setEditField('deadline', e.target.value)} />
+                  <div className="datetime-field">
+                    <span className="datetime-field-icon" aria-hidden="true">🗓</span>
+                    <input className="input datetime-input" type="datetime-local" value={editForm.deadline} onChange={e => setEditField('deadline', e.target.value)} />
+                  </div>
                 </div>
                 <div>
-                  <label className="form-label">{t('tasks.totalPrice')} (DA) *</label>
+                  <label className="form-label">{t('tasks.totalPrice')} ({currency}) *</label>
                   <input className="input" type="number" min="0" value={editForm.total_price} onChange={e => setEditField('total_price', e.target.value)} />
                 </div>
                 <div>
-                  <label className="form-label">{t('tasks.advanceAmount')} (DA)</label>
+                  <label className="form-label">{t('tasks.advanceAmount')} ({currency})</label>
                   <input className="input" type="number" min="0" value={editForm.advance_amount} onChange={e => setEditField('advance_amount', e.target.value)} />
                 </div>
               </div>

@@ -2,8 +2,11 @@ const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const cors = require('cors');
+const helmet = require('helmet');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
+require('./logger'); // installs rotating file logger over console.* (idempotent)
 const { initDb, getDb } = require('./db');
 const { DATA_DIR, STORAGE_DIR } = require('./paths');
 const authRoutes = require('./routes/auth');
@@ -14,11 +17,45 @@ const paymentRoutes = require('./routes/payments');
 const reportRoutes = require('./routes/reports');
 const alertRoutes = require('./routes/alerts');
 const caisseRoutes = require('./routes/caisse');
-const { canAccessTask } = require('./middleware');
+const adminRoutes = require('./routes/admin');
+const { canAccessTask, hashToken } = require('./middleware');
+const { requireInstallSecret, getOrCreateSecret } = require('./installSecret');
 
-const PORT = 3001;
+const PORT = Number(process.env.TRANSLATION_CENTER_PORT) || 3001;
+// Service mode → bind to all interfaces so other LAN PCs can connect.
+// Electron-only mode → bind to loopback (single-machine usage).
+const SERVICE_MODE = process.env.TRANSLATION_CENTER_SERVICE_MODE === '1';
+const BIND_ADDR = process.env.TRANSLATION_CENTER_BIND || (SERVICE_MODE ? '0.0.0.0' : '127.0.0.1');
 let ioInstance;
 const isDev = process.env.ELECTRON_RENDERER_MODE === 'dev';
+
+// In dev we allow Vite (5173) + the Electron loader; in prod only the Electron loader.
+const ALLOWED_ORIGINS = isDev
+  ? ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://127.0.0.1:3001', 'http://localhost:3001']
+  : ['http://127.0.0.1:3001', 'http://localhost:3001'];
+
+// Accept any loopback origin regardless of port. Safe because the HTTP server
+// is bound to 127.0.0.1 in non-service mode — only this machine can reach it.
+// In service mode we ALSO accept private LAN origins so client PCs can connect.
+const PRIVATE_RANGES = [
+  /^10\./,
+  /^192\.168\./,
+  /^172\.(1[6-9]|2\d|3[01])\./,
+  /^169\.254\./, // link-local
+];
+function isLoopbackOrigin(origin) {
+  if (!origin) return true;
+  try {
+    const u = new URL(origin);
+    if (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]') return true;
+    if (SERVICE_MODE && PRIVATE_RANGES.some((rx) => rx.test(u.hostname))) return true;
+    // Hostnames without dots (NetBIOS / mDNS) are typically intranet — allow in service mode.
+    if (SERVICE_MODE && !u.hostname.includes('.')) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 async function startServer() {
   await initDb();
@@ -27,11 +64,107 @@ async function startServer() {
   const server = http.createServer(app);
 
   ioInstance = new Server(server, {
-    cors: { origin: ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://127.0.0.1:3001'] },
+    cors: {
+      origin: (origin, cb) => cb(null, isLoopbackOrigin(origin)),
+      credentials: false,
+    },
   });
 
-  app.use(cors({ origin: ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://127.0.0.1:3001'] }));
+  // Authenticate every socket connection against the sessions table.
+  // In service mode also verify the install secret (loopback exempt).
+  ioInstance.use((socket, next) => {
+    if (SERVICE_MODE) {
+      const ip = (socket.handshake.address || '').replace('::ffff:', '');
+      const isLoopback = ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
+      if (!isLoopback) {
+        const provided = socket.handshake.auth?.installSecret || socket.handshake.headers?.['x-install-secret'];
+        if (!provided || provided !== getOrCreateSecret()) {
+          return next(new Error('install_secret_invalid'));
+        }
+      }
+    }
+    const token =
+      socket.handshake.auth?.token ||
+      socket.handshake.headers?.authorization?.replace(/^Bearer\s+/i, '');
+    if (!token) return next(new Error('unauthorized'));
+    try {
+      const db = getDb();
+      const tokenHash = hashToken(token);
+      const session = db
+        .prepare('SELECT user_id, expires_at FROM sessions WHERE token_hash=?')
+        .get(tokenHash);
+      if (!session) return next(new Error('unauthorized'));
+      if (session.expires_at && new Date(session.expires_at) < new Date()) {
+        return next(new Error('expired'));
+      }
+      socket.data.userId = session.user_id;
+      next();
+    } catch (e) {
+      next(new Error('unauthorized'));
+    }
+  });
+
+  // Security headers + CSP. Disable COEP so blob:/data: docs still load in editor.
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        useDefaults: true,
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'"], // Vite/PDF.js worker needs eval in dev
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:', 'blob:'],
+          fontSrc: ["'self'", 'data:'],
+          connectSrc: [
+            "'self'",
+            'ws:', 'wss:', 'http:', 'https:', // client may target any LAN backend
+          ],
+          workerSrc: ["'self'", 'blob:'],
+          objectSrc: ["'none'"],
+          frameAncestors: ["'none'"],
+        },
+      },
+      crossOriginEmbedderPolicy: false,
+      crossOriginResourcePolicy: { policy: 'same-origin' },
+    })
+  );
+
+  app.use(
+    cors({
+      origin: (origin, cb) => {
+        if (isLoopbackOrigin(origin)) return cb(null, true);
+        return cb(null, false);
+      },
+      credentials: false,
+    })
+  );
+
+  // Origin guard for state-changing requests (defense-in-depth vs CSRF if cookies are ever introduced).
+  // Server is bound to loopback, so any non-loopback origin is illegitimate.
+  app.use((req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+    if (!isLoopbackOrigin(req.headers.origin)) {
+      return res.status(403).json({ error: 'Forbidden origin' });
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '2mb' }));
+
+  // Lightweight health check (no auth, no secret) so technicians can confirm
+  // reachability from client machines: GET http://server:3001/api/health
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'translation-center', mode: SERVICE_MODE ? 'service' : 'standalone' });
+  });
+
+  // Install secret guard runs before any auth/file routes when in service mode.
+  // In single-machine (Electron-only) mode the secret is unnecessary noise, so
+  // we skip it. The middleware itself also bypasses loopback requests.
+  if (SERVICE_MODE) {
+    // Touch once at boot so the file is created and printable via service:show-secret
+    try { getOrCreateSecret(); } catch (e) { console.error('[install-secret]', e.message); }
+    app.use(requireInstallSecret);
+  }
 
   // Authenticated file serving for editor
   const { requireAuth } = require('./middleware');
@@ -64,6 +197,7 @@ async function startServer() {
   app.use('/api/reports', reportRoutes);
   app.use('/api/alerts', alertRoutes);
   app.use('/api/caisse', caisseRoutes);
+  app.use('/api/admin', adminRoutes);
 
   if (!isDev) {
     const distDir = path.join(__dirname, '..', 'dist');
@@ -76,16 +210,24 @@ async function startServer() {
     });
   }
 
+  // Generic error handler — never leak stack traces in prod, but always log them locally
+  app.use((err, _req, res, _next) => {
+    console.error('[error]', err && err.stack ? err.stack : err);
+    res.status(err.status || 500).json({ error: isDev ? String(err.message || err) : 'Server error' });
+  });
+
   // Catch-all: log any unmatched routes so we can debug 404s
   app.use((req, res) => {
-    console.error(`[404] No route matched: ${req.method} ${req.originalUrl}`);
+    if (isDev) console.error(`[404] No route matched: ${req.method} ${req.originalUrl}`);
     res.status(404).json({ error: `No route: ${req.method} ${req.path}` });
   });
 
-  // Socket.io
+  // Socket.io connection (already authenticated via middleware above)
   ioInstance.on('connection', (socket) => {
-    console.log('Socket connected:', socket.id);
-    socket.on('disconnect', () => console.log('Socket disconnected:', socket.id));
+    if (isDev) console.log('Socket connected:', socket.id, 'user:', socket.data.userId);
+    socket.on('disconnect', () => {
+      if (isDev) console.log('Socket disconnected:', socket.id);
+    });
   });
 
   // Overdue checker — every 5 minutes
@@ -112,9 +254,9 @@ async function startServer() {
   }, 5 * 60 * 1000);
 
   return new Promise((resolve) => {
-    server.listen(PORT, '0.0.0.0', () => {
-      console.log(`Translation Center server running on port ${PORT}`);
-      resolve(server); // return the http.Server instance
+    server.listen(PORT, BIND_ADDR, () => {
+      console.log(`Translation Center server running on http://${BIND_ADDR}:${PORT}`);
+      resolve(server);
     });
   });
 }

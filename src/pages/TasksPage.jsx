@@ -19,12 +19,13 @@ export default function TasksPage() {
   const { user } = useAuth();
   const { subscribe } = useSocket();
   const navigate = useNavigate();
+  const currency = t('common.currency');
   const [tasks, setTasks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('all');
   const [search, setSearch] = useState('');
-  const [datePreset, setDatePreset] = useState('today');
-  const initialRange = getPresetRange('today');
+  const [datePreset, setDatePreset] = useState('year');
+  const initialRange = getPresetRange('year');
   const [from, setFrom] = useState(initialRange.from);
   const [to, setTo] = useState(initialRange.to);
   const [page, setPage] = useState(1);
@@ -58,11 +59,46 @@ export default function TasksPage() {
     return matchTab && matchSearch && matchDate;
   });
 
-  const { pageItems, totalPages, currentPage } = paginate(filtered, page, 12);
+  const sortedTasks = [...filtered].sort((a, b) => {
+    const aIsPriority = a.status === 'advance_paid';
+    const bIsPriority = b.status === 'advance_paid';
+
+    if (aIsPriority !== bIsPriority) return aIsPriority ? -1 : 1;
+    if (!aIsPriority && !bIsPriority) return 0;
+
+    const aDeadline = a.deadline ? new Date(a.deadline).getTime() : Number.POSITIVE_INFINITY;
+    const bDeadline = b.deadline ? new Date(b.deadline).getTime() : Number.POSITIVE_INFINITY;
+
+    if (aDeadline !== bDeadline) return aDeadline - bDeadline;
+    return 0;
+  });
+
+  const { pageItems, totalPages, currentPage } = paginate(sortedTasks, page, 12);
 
   const countByStatus = (s) => tasks.filter(task => task.status === s).length;
 
   const isOverdue = (task) => new Date(task.deadline) < new Date() && !['completed','cancelled'].includes(task.status);
+
+  const getDeadlineUrgency = (task) => {
+    if (task.status !== 'advance_paid' || !task.deadline) return null;
+    const msPerDay = 24 * 60 * 60 * 1000;
+    const daysLeft = Math.ceil((new Date(task.deadline).getTime() - Date.now()) / msPerDay);
+
+    if (daysLeft <= 2) return 'critical';
+    if (daysLeft <= 3) return 'warning';
+    return null;
+  };
+
+  const getDeadlineStyle = (task) => {
+    const urgency = getDeadlineUrgency(task);
+    if (urgency === 'critical') {
+      return { color: 'var(--red)', fontWeight: 700 };
+    }
+    if (urgency === 'warning') {
+      return { color: 'var(--yellow)', fontWeight: 700 };
+    }
+    return {};
+  };
 
   function handlePresetChange(preset) {
     setDatePreset(preset);
@@ -119,7 +155,7 @@ export default function TasksPage() {
 
         {loading ? (
           <div className="empty-state"><p>{t('common.loading')}</p></div>
-        ) : filtered.length === 0 ? (
+        ) : sortedTasks.length === 0 ? (
           <div className="empty-state">
             <div className="empty-icon">📭</div>
             <p>{t('tasks.noTasks')}</p>
@@ -154,12 +190,12 @@ export default function TasksPage() {
                         )}
                       </td>
                       <td className="text-sm">{task.source_language} → {task.target_language}</td>
-                      <td className="text-sm text-muted">{new Date(task.deadline).toLocaleDateString()}</td>
-                      {(user.role === 'admin' || user.role === 'reception') && <td className="text-sm text-muted">{(task.total_price || 0).toLocaleString()} DA</td>}
+                       <td className="text-sm text-muted" style={getDeadlineStyle(task)}>{task.deadline ? new Date(task.deadline).toLocaleDateString() : '—'}</td>
+                      {(user.role === 'admin' || user.role === 'reception') && <td className="text-sm text-muted">{(task.total_price || 0).toLocaleString()} {currency}</td>}
                       {(user.role === 'admin' || user.role === 'reception') && (
                         <td className="text-sm">
                           <span style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)', fontWeight: 600 }}>
-                            {(task.remaining_amount || 0).toLocaleString()} DA
+                            {(task.remaining_amount || 0).toLocaleString()} {currency}
                           </span>
                         </td>
                       )}

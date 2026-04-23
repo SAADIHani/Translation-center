@@ -14,6 +14,7 @@ export default function NewTaskPage() {
   const { addToast } = useSocket();
   const navigate = useNavigate();
   const fileRef = useRef(null);
+  const currency = t('common.currency');
 
   const [form, setForm] = useState({
     client_name: '',
@@ -150,13 +151,16 @@ export default function NewTaskPage() {
 
                   <div className="form-group" style={{ marginTop: 14 }}>
                     <label className="form-label">{t('tasks.deadline')} *</label>
-                    <input
-                      className={`input${errors.deadline ? ' input-error' : ''}`}
-                      type="datetime-local"
-                      min={minDatetime}
-                      value={form.deadline}
-                      onChange={e => setField('deadline', e.target.value)}
-                    />
+                    <div className={`datetime-field${errors.deadline ? ' datetime-field-error' : ''}`}>
+                      <span className="datetime-field-icon" aria-hidden="true">🗓</span>
+                      <input
+                        className={`input datetime-input${errors.deadline ? ' input-error' : ''}`}
+                        type="datetime-local"
+                        min={minDatetime}
+                        value={form.deadline}
+                        onChange={e => setField('deadline', e.target.value)}
+                      />
+                    </div>
                     {errors.deadline && <div className="form-error">{errors.deadline}</div>}
                   </div>
 
@@ -224,7 +228,7 @@ export default function NewTaskPage() {
                 <div className="card" style={{ padding: 18 }}>
                   <div className="card-title" style={{ marginBottom: 14 }}>Pricing</div>
                   <div className="form-group">
-                    <label className="form-label">{t('tasks.totalPrice')} (DA) *</label>
+                    <label className="form-label">{t('tasks.totalPrice')} ({currency}) *</label>
                     <input
                       className={`input${errors.total_price ? ' input-error' : ''}`}
                       type="number"
@@ -238,7 +242,7 @@ export default function NewTaskPage() {
                   </div>
 
                   <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">{t('tasks.advanceAmount')} (DA)</label>
+                    <label className="form-label">{t('tasks.advanceAmount')} ({currency})</label>
                     <input
                       className="input"
                       type="number"
@@ -253,15 +257,15 @@ export default function NewTaskPage() {
                   <div style={{ display: 'grid', gap: 10, marginTop: 16 }}>
                     <div className="data-panel">
                       <div className="hero-meta-label">{t('tasks.totalPrice')}</div>
-                      <div className="hero-meta-value">{totalPrice.toLocaleString()} DA</div>
+                      <div className="hero-meta-value">{totalPrice.toLocaleString()} {currency}</div>
                     </div>
                     <div className="data-panel">
                       <div className="hero-meta-label">{t('tasks.advanceAmount')}</div>
-                      <div className="hero-meta-value" style={{ color: 'var(--green)' }}>{advanceAmount.toLocaleString()} DA</div>
+                      <div className="hero-meta-value" style={{ color: 'var(--green)' }}>{advanceAmount.toLocaleString()} {currency}</div>
                     </div>
                     <div className="data-panel">
                       <div className="hero-meta-label">{t('tasks.remaining')}</div>
-                      <div className="hero-meta-value" style={{ color: remainingAmount > 0 ? 'var(--yellow)' : 'var(--green)' }}>{remainingAmount.toLocaleString()} DA</div>
+                      <div className="hero-meta-value" style={{ color: remainingAmount > 0 ? 'var(--yellow)' : 'var(--green)' }}>{remainingAmount.toLocaleString()} {currency}</div>
                     </div>
                   </div>
                 </div>

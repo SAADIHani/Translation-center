@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react';
 import { io } from 'socket.io-client';
 import { useAuth } from './AuthContext';
-import { getSocketBaseUrl } from '../utils/serverConfig';
+import { getSocketBaseUrl, getInstallSecret } from '../utils/serverConfig';
 
 const SocketContext = createContext(null);
 
@@ -44,7 +44,14 @@ export function SocketProvider({ children }) {
   useEffect(() => {
     if (!user) return;
     const socketBase = getSocketBaseUrl();
-    const socket = io(socketBase, { transports: ['websocket'] });
+    const token = (() => {
+      try { return localStorage.getItem('tc_token') || ''; } catch { return ''; }
+    })();
+    const socket = io(socketBase, {
+      transports: ['websocket'],
+      auth: { token, installSecret: getInstallSecret() },
+      extraHeaders: { 'X-Install-Secret': getInstallSecret() },
+    });
     socketRef.current = socket;
 
     socket.on('overdue_alert', ({ taskId, clientName }) => {

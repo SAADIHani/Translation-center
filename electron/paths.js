@@ -1,32 +1,67 @@
-/**
- * Shared path resolver for both dev and packaged (installed) environments.
- *
- * In dev:       DATA_DIR = project root  (process.cwd())
- * In packaged:  DATA_DIR = %APPDATA%/Translation Center  (writable on all platforms)
- *
- * We use electron's app.getPath('userData') when available (i.e. when running
- * inside Electron), and fall back to process.cwd() for the bare Node server.
- */
-
+const os = require('os');
 const path = require('path');
 
+const APP_DATA_FOLDER = 'translation-center-app';
+
+function getLegacyProjectDataDir() {
+  return path.resolve(__dirname, '..');
+}
+
+function getFallbackUserDataDir() {
+  const home = os.homedir();
+
+  if (process.platform === 'darwin') {
+    return path.join(home, 'Library', 'Application Support', APP_DATA_FOLDER);
+  }
+
+  if (process.platform === 'win32') {
+    return path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), APP_DATA_FOLDER);
+  }
+
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), APP_DATA_FOLDER);
+}
+
+function getServiceDataDir() {
+  // When running as a Windows Service under LocalSystem, use ProgramData so
+  // that data is shared regardless of which user opens the desktop UI later.
+  if (process.platform === 'win32') {
+    const programData = process.env.PROGRAMDATA || process.env.ALLUSERSPROFILE;
+    if (programData) return path.join(programData, 'TranslationCenter');
+  }
+  return null;
+}
+
 function getDataDir() {
+  if (process.env.TRANSLATION_CENTER_DATA_DIR) {
+    return process.env.TRANSLATION_CENTER_DATA_DIR;
+  }
+
+  // Service mode (no Electron) → use a system-wide location on Windows.
+  if (process.env.TRANSLATION_CENTER_SERVICE_MODE === '1') {
+    const svc = getServiceDataDir();
+    if (svc) return svc;
+  }
+
   try {
-    // Will succeed when running inside Electron main process
     const { app } = require('electron');
     if (app && app.getPath) {
       return app.getPath('userData');
     }
   } catch (_) {
-    // Not running inside Electron (e.g. bare `node server.js`) — use cwd
+    // Ignore and fall back to a stable writable location.
   }
-  return process.cwd();
+
+  return getFallbackUserDataDir();
 }
 
 const DATA_DIR = getDataDir();
+const LEGACY_DATA_DIR = getLegacyProjectDataDir();
 
 module.exports = {
   DATA_DIR,
-  DB_PATH:      path.join(DATA_DIR, 'translation_center.db'),
-  STORAGE_DIR:  path.join(DATA_DIR, 'storage'),
+  LEGACY_DATA_DIR,
+  DB_PATH: path.join(DATA_DIR, 'translation_center.db'),
+  STORAGE_DIR: path.join(DATA_DIR, 'storage'),
+  LEGACY_DB_PATH: path.join(LEGACY_DATA_DIR, 'translation_center.db'),
+  LEGACY_STORAGE_DIR: path.join(LEGACY_DATA_DIR, 'storage'),
 };

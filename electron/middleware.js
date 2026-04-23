@@ -57,4 +57,11 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-module.exports = { requireAuth, requireAdmin, hashToken, getBearerToken, canAccessTask };
+function requireStrictAdmin(req, res, next) {
+  if (req.user?.role !== 'admin') {
+    return res.status(403).json({ error: 'Admin only' });
+  }
+  next();
+}
+
+module.exports = { requireAuth, requireAdmin, requireStrictAdmin, hashToken, getBearerToken, canAccessTask };

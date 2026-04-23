@@ -29,6 +29,7 @@ const CHART_COLORS = ['#6366f1', '#10b981', '#f59e0b', '#ef4444', '#06b6d4', '#8
 export default function ReportsPage() {
   const { t } = useTranslation();
   const { addToast } = useSocket();
+  const currency = t('common.currency');
 
   const [overview, setOverview] = useState(null);
   const [byPeriod, setByPeriod] = useState([]);
@@ -126,7 +127,7 @@ export default function ReportsPage() {
         { label: t('reports.overdueTasks'), value: overview.overdueTasks ?? 0 },
         {
           label: t('reports.totalPayments'),
-          value: `${overview.totalPayments?.toLocaleString() ?? 0} DA`,
+          value: `${overview.totalPayments?.toLocaleString() ?? 0} ${currency}`,
         },
       ]
     : [];
@@ -186,7 +187,7 @@ export default function ReportsPage() {
         {overview && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 16, marginBottom: 24 }}>
             <KpiCard label={t('reports.totalTasks')} value={overview.totalTasks} icon="📋" color="var(--accent)" />
-            <KpiCard label={t('reports.totalPayments')} value={`${overview.totalPayments?.toLocaleString()} DA`} icon="💰" color="var(--green)" />
+            <KpiCard label={t('reports.totalPayments')} value={`${overview.totalPayments?.toLocaleString()} ${currency}`} icon="💰" color="var(--green)" />
             <KpiCard label={t('reports.overdueTasks')} value={overview.overdueTasks} icon="⚠" color="var(--red)" />
             <KpiCard label={t('reports.avgTurnaround')} value={overview.avgTurnaround ? `${overview.avgTurnaround.toFixed(1)}h` : '—'} icon="⏱" color="var(--yellow)" />
           </div>

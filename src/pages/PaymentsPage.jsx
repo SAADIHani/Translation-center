@@ -9,6 +9,7 @@ import { getPresetRange, isWithinDateRange, paginate } from '../utils/dateFilter
 export default function PaymentsPage() {
   const { t } = useTranslation();
   const { subscribe } = useSocket();
+  const currency = t('common.currency');
   const [payments, setPayments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -94,7 +95,7 @@ export default function PaymentsPage() {
             <div>
               <div className="stat-label">{t('reports.totalPayments')}</div>
               <div className="stat-value">{total.toLocaleString()}</div>
-              <div className="stat-sub">DA</div>
+              <div className="stat-sub">{currency}</div>
             </div>
           </div>
           <div className="stat-card">
@@ -143,7 +144,7 @@ export default function PaymentsPage() {
                       <td className="font-bold">{p.client_name || '—'}</td>
                       <td>
                         <span style={{ color: 'var(--yellow)', fontWeight: 700 }}>
-                          {(p.amount || 0).toLocaleString()} DA
+                          {(p.amount || 0).toLocaleString()} {currency}
                         </span>
                       </td>
                       <td className="text-sm">{p.assigned_to_name || '—'}</td>

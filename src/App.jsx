@@ -2,6 +2,8 @@ import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { SocketProvider } from './context/SocketContext';
+import ConnectionGate from './components/ConnectionGate';
+import ActivationGate from './components/ActivationGate';
 import AppLayout from './components/AppLayout';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
@@ -69,11 +71,15 @@ function AppRoutes() {
 export default function App() {
   return (
     <BrowserRouter>
-      <AuthProvider>
-        <SocketProvider>
-          <AppRoutes />
-        </SocketProvider>
-      </AuthProvider>
+      <ConnectionGate>
+        <ActivationGate>
+          <AuthProvider>
+            <SocketProvider>
+              <AppRoutes />
+            </SocketProvider>
+          </AuthProvider>
+        </ActivationGate>
+      </ConnectionGate>
     </BrowserRouter>
   );
 }

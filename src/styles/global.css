@@ -636,6 +636,53 @@ button, input, select, textarea { font: inherit; }
 .form-hint { font-size: 11px; color: var(--text-3); }
 .form-error { font-size: 11px; color: var(--red); margin-top: 2px; }
 
+.datetime-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  background: rgba(255,255,255,0.035);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  transition: border-color 150ms, box-shadow 150ms, background 150ms;
+}
+
+.datetime-field:focus-within {
+  border-color: var(--accent);
+  background: rgba(255,255,255,0.05);
+  box-shadow: 0 0 0 4px rgba(101,179,255,0.1);
+}
+
+.datetime-field-error {
+  border-color: var(--red) !important;
+}
+
+.datetime-field-icon {
+  flex-shrink: 0;
+  font-size: 15px;
+  opacity: 0.8;
+}
+
+.datetime-input {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.datetime-input:focus {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.datetime-input::-webkit-calendar-picker-indicator {
+  opacity: 0.9;
+  cursor: pointer;
+  filter: invert(0.9);
+}
+
 /* ── File drop zone ── */
 .file-drop {
   border: 2px dashed var(--border);

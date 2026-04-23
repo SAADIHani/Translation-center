@@ -1,4 +1,5 @@
 const STORAGE_KEY = 'tc_serverBaseUrl';
+const SECRET_KEY = 'tc_installSecret';
 
 function getFallbackBaseUrl() {
   return window.location.origin.startsWith('http') ? window.location.origin : 'http://localhost:3001';
@@ -19,6 +20,32 @@ export function getServerBaseUrl() {
 
 export function setServerBaseUrl(url) {
   localStorage.setItem(STORAGE_KEY, normalizeServerBaseUrl(url));
+}
+
+export function getInstallSecret() {
+  try { return localStorage.getItem(SECRET_KEY) || ''; } catch { return ''; }
+}
+
+export function setInstallSecret(secret) {
+  try { localStorage.setItem(SECRET_KEY, String(secret || '').trim()); } catch {}
+}
+
+export function clearServerConfig() {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(SECRET_KEY);
+  } catch {}
+}
+
+// Loopback detection: when the UI is loaded from the same machine as the
+// server (typical for the "Both" install mode), no install secret is needed.
+export function isLoopbackTarget() {
+  try {
+    const u = new URL(getServerBaseUrl());
+    return u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
+  } catch {
+    return true;
+  }
 }
 
 export function getApiBaseUrl() {

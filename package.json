@@ -1,6 +1,6 @@
 {
   "name": "translation-center-app",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Translation Center — local-network desktop application",
   "main": "electron/main.js",
   "scripts": {
@@ -9,6 +9,10 @@
     "build:mac": "vite build && electron-builder --mac",
     "rebuild:native": "electron-rebuild -f -w better-sqlite3",
     "dev:mac": "npm run rebuild:native && npm run dev",
+    "service": "node service/index.js",
+    "service:install": "node service/install-service.js",
+    "service:uninstall": "node service/uninstall-service.js",
+    "service:show-secret": "node service/show-secret.js",
     "preview": "vite preview",
     "electron": "electron .",
     "server": "node electron/server.js",
@@ -25,6 +29,7 @@
     "docx": "^9.6.1",
     "exceljs": "^4.4.0",
     "express": "^4.18.3",
+    "helmet": "^8.1.0",
     "i18next": "^23.11.3",
     "mammoth": "^1.7.2",
     "multer": "^1.4.5-lts.1",
@@ -60,6 +65,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "service/**/*",
       "node_modules/**/*",
       "!node_modules/.cache/**/*",
       "!node_modules/.bin/**/*"
@@ -68,6 +74,20 @@
       {
         "from": "storage",
         "to": "storage",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "service",
+        "to": "service",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "node_modules/node-windows",
+        "to": "node_modules/node-windows",
         "filter": [
           "**/*"
         ]
@@ -112,5 +132,8 @@
       "target": "dmg",
       "category": "public.app-category.productivity"
     }
+  },
+  "optionalDependencies": {
+    "node-windows": "^1.0.0-beta.8"
   }
 }

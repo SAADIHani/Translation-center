@@ -1,0 +1,268 @@
+# Translation Center — Installation & Operator Runbook
+
+Audience: the IT person or office administrator installing and maintaining the application.
+
+---
+
+## 1. Prerequisites
+
+- **Server PC**: Windows 10 / 11, x64, always-on (or at least on during office hours), wired LAN preferred. Local administrator rights required for installation.
+- **Client PCs**: Windows 10 / 11, x64. Reachable to the server PC over the local network.
+- A **fixed local IP** for the server PC (set a DHCP reservation in the router, or assign a static IP). The clients will point to this IP.
+- TCP port **3001** free on the server PC.
+- Antivirus / endpoint protection that won't quarantine the bundled `TranslationCenterDesktop.exe`.
+
+---
+
+## 2. Choosing an install mode
+
+The installer asks how this PC should be set up:
+
+| Mode | When to pick it |
+|------|-----------------|
+| **Server only** | The dedicated office PC that hosts the database. No one uses its UI. Auto-starts at boot. **Requires admin rights.** |
+| **Client only** | Every reception, translator, senior PC. Connects to the server PC over LAN. Does **not** require admin rights. |
+| **Both** | Single-PC office: one machine acts as server *and* shows the UI. **Requires admin rights.** |
+
+If the installer is not run as Administrator and you pick Server or Both, it will block you with a clear message. Cancel, then right-click the installer → **Run as administrator**.
+
+---
+
+## 3. Step-by-step: first deployment
+
+### 3.1 On the server PC
+
+1. Right-click `TranslationCenterDesktop-Setup-X.Y.Z.exe` → **Run as administrator**.
+2. Choose install location (default is fine).
+3. On the **Setup Mode** page, select **Server only** (or **Both** if you want to also use this PC as a workstation).
+4. Finish the installer. The Windows Service `TranslationCenterService` is registered, the firewall rule is added (TCP 3001, private + domain profiles only), and the service is started.
+5. Note the server IP:
+   ```
+   ipconfig
+   ```
+   Look for the `IPv4 Address` of the LAN adapter, e.g. `192.168.1.50`.
+6. Read the **install secret** that the server generated:
+   ```
+   type "C:\ProgramData\TranslationCenter\install-secret"
+   ```
+   Or from the source tree:
+   ```
+   npm run service:show-secret
+   ```
+   Format: `XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`. Keep it safe — clients need it once.
+
+7. Verify the service is up:
+   ```
+   sc query TranslationCenterService
+   curl http://localhost:3001/api/health
+   ```
+   Expected: `{"ok":true,"service":"translation-center","mode":"service"}`
+
+### 3.2 On each client PC
+
+1. Run the same installer (no admin rights needed for Client-only).
+2. On the **Setup Mode** page, select **Client only**. Finish.
+3. Launch **Translation Center Desktop**. The first-run **Connect** wizard appears:
+   - **Server URL**: `http://<server-ip>:3001` (e.g. `http://192.168.1.50:3001`)
+   - Click **Connect**. The wizard pings `/api/health`.
+   - **Install Secret**: paste the secret you read from the server.
+   - Click **Continue**.
+4. The login screen appears. Log in with credentials created on the server.
+
+### 3.3 Single-PC office (Both)
+
+Same as Server, but also pick **Both**. The desktop icon launches the UI which auto-detects the local server (no wizard).
+
+---
+
+## 4. First-time login
+
+The application ships with a default admin user (check the project README for the seed credentials). **Change this password immediately** after the first login. Then create the real user accounts:
+
+- 1 admin per office
+- 1 reception account per receptionist
+- 1 translator account per translator
+- 1 senior account per reviewer
+
+---
+
+## 5. Activation
+
+Translation Center runs in **30-day trial mode** out of the box. After 30 days you must enter an activation key.
+
+1. On the server PC, open **Settings → Activation**. Copy the **Activation ID** (the machine fingerprint).
+2. Send this ID to the developer.
+3. The developer, in the separate `TRANSLATION-APP-ACTIVATOR` folder, runs:
+   ```
+   npm run key -- <activation-id>
+   ```
+   and returns a 25-character key (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`).
+4. Paste it in **Settings → Activation → Activation Key** → **Activate**.
+
+Notes:
+- The key is **bound to the server PC's hardware**. Replacing the motherboard requires a new key.
+- Clients do **not** activate separately — they inherit the server's licence.
+- Rolling the system clock back more than 1 hour invalidates the trial.
+
+> **Critical:** the developer must back up `TRANSLATION-APP-ACTIVATOR/keys/activation_private.pem` somewhere safe. Losing it means no new activation keys can ever be issued.
+
+---
+
+## 6. Day-to-day operations
+
+### Find the install secret again
+```
+type "C:\ProgramData\TranslationCenter\install-secret"
+```
+
+### Restart the service
+```
+sc stop TranslationCenterService
+sc start TranslationCenterService
+```
+Or use **services.msc** → `TranslationCenterService`.
+
+### Check service status
+```
+sc query TranslationCenterService
+```
+
+### View live logs
+The service writes to:
+```
+C:\ProgramData\TranslationCenter\logs\daemon.out.log     (stdout)
+C:\ProgramData\TranslationCenter\logs\daemon.err.log     (stderr)
+C:\ProgramData\TranslationCenter\logs\daemon.wrapper.log (winsw)
+```
+Tail with:
+```
+powershell -Command "Get-Content 'C:\ProgramData\TranslationCenter\logs\daemon.out.log' -Wait -Tail 50"
+```
+
+### Reconnect a client to a different server
+On the client: **Settings → Server connection → Reset connection**. Re-runs the wizard.
+
+---
+
+## 7. Backups (mandatory)
+
+All data lives in:
+```
+C:\ProgramData\TranslationCenter\
+```
+
+The important contents:
+- `translation_center.db` (and `translation_center.db-wal`, `translation_center.db-shm` if present) — all tasks, users, payments, files index
+- `uploads/` — original documents and translations
+- `install-secret` — the LAN secret
+- `activation.json` — activation state
+- `logs/` — service logs
+
+### Recommended: scheduled daily backup
+
+Create a Windows Task Scheduler job that runs nightly:
+
+```
+robocopy "C:\ProgramData\TranslationCenter" "D:\Backups\TranslationCenter" /MIR /XD logs /R:2 /W:5 /LOG:"D:\Backups\tc-backup.log"
+```
+
+Replace `D:\Backups\...` with an external drive, NAS share, or a cloud-sync folder (OneDrive/Google Drive). Exclude `logs/` to keep size down.
+
+### Manual backup before any major change
+
+1. Stop the service: `sc stop TranslationCenterService`
+2. Copy the whole `C:\ProgramData\TranslationCenter\` folder somewhere safe.
+3. Restart: `sc start TranslationCenterService`
+
+### Restore on a new PC
+
+1. Install Translation Center in **Server** mode on the new PC (do not finish the wizard yet).
+2. Stop the service: `sc stop TranslationCenterService`
+3. Replace `C:\ProgramData\TranslationCenter\` with your backup.
+4. Start the service: `sc start TranslationCenterService`
+5. **Important**: the activation key is bound to the old PC's hardware. Request a new key from the developer using the new machine's Activation ID.
+6. On every client, do **Settings → Reset connection** (the install secret stayed the same since it's part of the backup).
+
+---
+
+## 8. Updating the application
+
+1. Back up `C:\ProgramData\TranslationCenter\` (see §7).
+2. Run the new installer on the server PC (admin rights). Pick the **same mode** as before.
+3. The installer stops the service, replaces the program files, runs migrations on the existing database (never wipes data), and restarts the service.
+4. Update each client PC the same way (Client-only mode).
+
+If the install secret changes during an update (it shouldn't, but if you reset it), every client must be reconnected.
+
+---
+
+## 9. Uninstalling
+
+The uninstaller:
+- Stops and removes the Windows Service
+- Removes the firewall rule
+- Removes program files from `Program Files\Translation Center Desktop`
+
+It does **not** remove `C:\ProgramData\TranslationCenter\` (your data). Delete it manually if you want a complete wipe.
+
+---
+
+## 10. Troubleshooting
+
+### Client wizard says "Cannot reach server"
+- Server PC is off / sleeping → wake it. Disable sleep in Power Options for the server PC.
+- Wrong IP → re-check `ipconfig` on the server.
+- Firewall blocking → on the server, check that the rule "Translation Center Service (TCP 3001)" exists in Windows Defender Firewall → Advanced → Inbound Rules.
+- Different subnet → server and client must be on the same LAN segment.
+- Port 3001 used by another app → change the port (advanced; contact developer).
+
+### Client wizard says "Install secret rejected"
+- Re-read `C:\ProgramData\TranslationCenter\install-secret` on the server. The file content is the source of truth.
+- The secret is **case-insensitive but dashes matter**. Copy-paste rather than retype.
+
+### Service won't start
+- Check `daemon.err.log`.
+- Common cause: another instance of the app already listening on 3001. Kill it: `taskkill /F /IM TranslationCenterDesktop.exe` then `sc start TranslationCenterService`.
+- If `better-sqlite3` errors → the app's Electron runtime is missing. Reinstall.
+
+### "Trial expired" right after install
+- Clock was rolled back. Set the system clock to the correct date and restart the service. If the problem persists, contact the developer to reset the activation file.
+
+### A user is locked out / forgot password
+- Log in as admin → **Users** → edit user → set a new temporary password.
+
+### Login throttled ("too many attempts")
+- The server temporarily blocks repeated wrong-password attempts. Wait 5 minutes, or restart the service.
+
+---
+
+## 11. Network & security checklist
+
+- [ ] Server PC has a **static or reserved IP**.
+- [ ] Server PC's Windows is **set to never sleep** (Power Options → Sleep → Never; "When plugged in" for laptops).
+- [ ] Firewall rule for TCP 3001 exists and is limited to **Private + Domain** profiles (not Public).
+- [ ] The LAN is **trusted** (no random guests on the same Wi-Fi). If untrusted Wi-Fi is unavoidable, isolate the server in a VLAN or use a dedicated wired switch.
+- [ ] Backups are tested at least once: stop the service, restore from backup to a temp folder, verify `translation_center.db` opens.
+- [ ] Admin password changed from the default.
+- [ ] Install secret stored in the office password manager.
+- [ ] Activation private key (`TRANSLATION-APP-ACTIVATOR/keys/activation_private.pem`) backed up off-machine by the developer.
+
+---
+
+## 12. Quick reference card (print this)
+
+| What | Where / How |
+|------|-------------|
+| Server URL | `http://<server-ip>:3001` |
+| Install secret | `C:\ProgramData\TranslationCenter\install-secret` |
+| Data folder | `C:\ProgramData\TranslationCenter\` |
+| Service name | `TranslationCenterService` |
+| Restart service | `sc stop TranslationCenterService && sc start TranslationCenterService` |
+| Logs | `C:\ProgramData\TranslationCenter\logs\daemon.out.log` |
+| Reset client connection | App → Settings → **Reset connection** |
+| Activation page | App → Settings → **Activation** |
+| Health check | `curl http://<server-ip>:3001/api/health` |
+
+---
+
+*For development questions or feature requests, contact the development team.*

@@ -2,9 +2,84 @@ const Database = require('better-sqlite3');
 const path = require('path');
 const fs = require('fs');
 const bcrypt = require('bcryptjs');
-const { DB_PATH, STORAGE_DIR } = require('./paths');
+const {
+  DATA_DIR,
+  DB_PATH,
+  STORAGE_DIR,
+  LEGACY_DATA_DIR,
+  LEGACY_DB_PATH,
+  LEGACY_STORAGE_DIR,
+} = require('./paths');
 
 let db;
+
+function copyDirectory(sourceDir, targetDir) {
+  if (!fs.existsSync(sourceDir)) return;
+  fs.mkdirSync(targetDir, { recursive: true });
+  fs.cpSync(sourceDir, targetDir, { recursive: true, force: true });
+}
+
+function countRows(dbPath, tableName) {
+  if (!fs.existsSync(dbPath)) return 0;
+  const tempDb = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    const row = tempDb.prepare(`SELECT COUNT(*) as c FROM ${tableName}`).get();
+    return row?.c || 0;
+  } catch (_) {
+    return 0;
+  } finally {
+    tempDb.close();
+  }
+}
+
+function backupPath(targetPath) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return `${targetPath}.backup-${stamp}`;
+}
+
+function removeIfExists(targetPath) {
+  if (fs.existsSync(targetPath)) {
+    fs.rmSync(targetPath, { recursive: true, force: true });
+  }
+}
+
+function migrateLegacyDataIfNeeded() {
+  if (path.resolve(DATA_DIR) === path.resolve(LEGACY_DATA_DIR)) return;
+  if (!fs.existsSync(LEGACY_DB_PATH)) return;
+
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+
+  const legacyTaskCount = countRows(LEGACY_DB_PATH, 'tasks');
+  const currentTaskCount = countRows(DB_PATH, 'tasks');
+
+  if (legacyTaskCount === 0 || legacyTaskCount <= currentTaskCount) return;
+
+  if (fs.existsSync(DB_PATH)) {
+    fs.copyFileSync(DB_PATH, backupPath(DB_PATH));
+  }
+  if (fs.existsSync(`${DB_PATH}-wal`)) {
+    fs.copyFileSync(`${DB_PATH}-wal`, backupPath(`${DB_PATH}-wal`));
+  }
+  if (fs.existsSync(`${DB_PATH}-shm`)) {
+    fs.copyFileSync(`${DB_PATH}-shm`, backupPath(`${DB_PATH}-shm`));
+  }
+  if (fs.existsSync(STORAGE_DIR)) {
+    copyDirectory(STORAGE_DIR, backupPath(STORAGE_DIR));
+  }
+
+  removeIfExists(DB_PATH);
+  removeIfExists(`${DB_PATH}-wal`);
+  removeIfExists(`${DB_PATH}-shm`);
+
+  fs.copyFileSync(LEGACY_DB_PATH, DB_PATH);
+
+  if (fs.existsSync(LEGACY_STORAGE_DIR)) {
+    removeIfExists(STORAGE_DIR);
+    copyDirectory(LEGACY_STORAGE_DIR, STORAGE_DIR);
+  }
+
+  console.log(`Migrated legacy data from ${LEGACY_DATA_DIR} to ${DATA_DIR}`);
+}
 
 function getDb() {
   if (!db) db = new Database(DB_PATH);
@@ -12,6 +87,8 @@ function getDb() {
 }
 
 async function initDb() {
+  migrateLegacyDataIfNeeded();
+
   // Ensure the data directory exists (important on first run after install)
   fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
   fs.mkdirSync(STORAGE_DIR, { recursive: true });

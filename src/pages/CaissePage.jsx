@@ -103,7 +103,7 @@ function ExpenseModal({ expense, readOnly = false, onClose, onSaved, addToast })
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <div>
-              <label className="form-label">Montant (DA) *</label>
+              <label className="form-label">Montant ({currency}) *</label>
               <input className="input" type="number" min="0"
                 disabled={readOnly}
                 placeholder="Montant"
@@ -153,6 +153,7 @@ function ExpenseModal({ expense, readOnly = false, onClose, onSaved, addToast })
 export default function CaissePage() {
   const { t } = useTranslation();
   const { subscribe, addToast } = useSocket();
+  const currency = t('common.currency');
   const addToastRef = useRef(addToast);
   useEffect(() => { addToastRef.current = addToast; }, [addToast]);
   const navigate = useNavigate();
@@ -275,16 +276,16 @@ export default function CaissePage() {
         {/* KPI row */}
         <div className="stats-grid" style={{ marginBottom: 24 }}>
           <StatCard icon="💰" label="Total Recettes"
-            value={(summary.totalReceived || 0).toLocaleString()} sub="DA"
+            value={(summary.totalReceived || 0).toLocaleString()} sub={currency}
             color="#22c55e" />
           <StatCard icon="↩" label="Remboursements"
-            value={`-${(summary.totalRefunded || 0).toLocaleString()}`} sub="DA"
+            value={`-${(summary.totalRefunded || 0).toLocaleString()}`} sub={currency}
             color="#ef4444" />
           <StatCard icon="🧾" label={t('reports.expenses')}
-            value={`-${(summary.totalExpenses || 0).toLocaleString()}`} sub="DA"
+            value={`-${(summary.totalExpenses || 0).toLocaleString()}`} sub={currency}
             color="#f97316" />
           <StatCard icon="🏦" label="Solde Caisse"
-            value={(summary.netBalance || 0).toLocaleString()} sub="DA"
+            value={(summary.netBalance || 0).toLocaleString()} sub={currency}
             color={summary.netBalance >= 0 ? '#22c55e' : '#ef4444'} />
         </div>
 
@@ -305,7 +306,7 @@ export default function CaissePage() {
                   <div style={{ width: 10, height: 10, borderRadius: '50%', background: catColor(c.category) }} />
                   <div>
                     <div style={{ fontSize: 12, fontWeight: 700, color: catColor(c.category) }}>{catLabel(c.category)}</div>
-                    <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{c.count} entrée{c.count > 1 ? 's' : ''} · {c.total.toLocaleString()} DA</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{c.count} entrée{c.count > 1 ? 's' : ''} · {c.total.toLocaleString()} {currency}</div>
                   </div>
                 </div>
               ))}
@@ -350,7 +351,7 @@ export default function CaissePage() {
                           fontWeight: 700,
                           color: m.amount >= 0 ? 'var(--green)' : 'var(--red)',
                         }}>
-                          {m.amount >= 0 ? '+' : ''}{(m.amount || 0).toLocaleString()} DA
+                          {m.amount >= 0 ? '+' : ''}{(m.amount || 0).toLocaleString()} {currency}
                         </span>
                       </td>
                       <td className="text-sm text-muted">{m.by_name || '—'}</td>
@@ -380,7 +381,7 @@ export default function CaissePage() {
       <>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
           <div style={{ fontSize: 13, color: 'var(--text-2)' }}>
-            <span style={{ fontWeight: 700, color: 'var(--green)', fontSize: 18 }}>{total.toLocaleString()} DA</span>
+            <span style={{ fontWeight: 700, color: 'var(--green)', fontSize: 18 }}>{total.toLocaleString()} {currency}</span>
             <span style={{ marginLeft: 8 }}>· {filteredPayments.length} paiement{filteredPayments.length !== 1 ? 's' : ''}</span>
           </div>
         </div>
@@ -408,7 +409,7 @@ export default function CaissePage() {
                     <td className="text-sm text-muted">#{String(p.task_id).padStart(4, '0')}</td>
                     <td className="font-bold">{p.client_name || '—'}</td>
                     <td className="text-sm">{p.source_language} → {p.target_language}</td>
-                    <td><span style={{ color: 'var(--green)', fontWeight: 700 }}>{(p.amount || 0).toLocaleString()} DA</span></td>
+                    <td><span style={{ color: 'var(--green)', fontWeight: 700 }}>{(p.amount || 0).toLocaleString()} {currency}</span></td>
                     <td><StatusBadge status={p.task_status} /></td>
                     <td className="text-sm">{p.assigned_to_name || '—'}</td>
                     <td className="text-sm">{p.confirmed_by_name || '—'}</td>
@@ -434,7 +435,7 @@ export default function CaissePage() {
       <>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
           <div style={{ fontSize: 13, color: 'var(--text-2)' }}>
-            <span style={{ fontWeight: 700, color: 'var(--red)', fontSize: 18 }}>{total.toLocaleString()} DA</span>
+            <span style={{ fontWeight: 700, color: 'var(--red)', fontSize: 18 }}>{total.toLocaleString()} {currency}</span>
             <span style={{ marginLeft: 8 }}>· {filteredExpenses.length} dépense{filteredExpenses.length !== 1 ? 's' : ''}</span>
           </div>
           <button className="btn btn-primary" onClick={() => setShowAddExpense(true)}>
@@ -467,7 +468,7 @@ export default function CaissePage() {
                         {catLabel(e.category)}
                       </span>
                     </td>
-                     <td><span style={{ color: 'var(--red)', fontWeight: 700 }}>{(e.amount || 0).toLocaleString()} DA</span></td>
+                     <td><span style={{ color: 'var(--red)', fontWeight: 700 }}>{(e.amount || 0).toLocaleString()} {currency}</span></td>
                      <td className="text-sm text-muted" style={{ maxWidth: 200 }}>{e.note || '—'}</td>
                      <td className="text-sm">{e.recorded_by_name || '—'}</td>
                      <td className="text-sm text-muted">{new Date(e.created_at).toLocaleString()}</td>
@@ -515,7 +516,7 @@ export default function CaissePage() {
     return (
       <>
         <div style={{ marginBottom: 16, fontSize: 13, color: 'var(--text-2)' }}>
-          <span style={{ fontWeight: 700, color: 'var(--red)', fontSize: 18 }}>{total.toLocaleString()} DA</span>
+          <span style={{ fontWeight: 700, color: 'var(--red)', fontSize: 18 }}>{total.toLocaleString()} {currency}</span>
           <span style={{ marginLeft: 8 }}>remboursé{total !== 1 ? 's' : ''} · {filteredRefunds.length} dossier{filteredRefunds.length !== 1 ? 's' : ''}</span>
         </div>
         <div className="card" style={{ padding: 0 }}>
@@ -540,7 +541,7 @@ export default function CaissePage() {
                   <tr key={r.id} style={{ cursor: 'pointer' }} onClick={() => navigate(`/tasks/${r.task_id}`)}>
                     <td className="text-sm text-muted">#{String(r.task_id).padStart(4, '0')}</td>
                     <td className="font-bold">{r.client_name || '—'}</td>
-                    <td><span style={{ color: 'var(--red)', fontWeight: 700 }}>{(r.amount || 0).toLocaleString()} DA</span></td>
+                    <td><span style={{ color: 'var(--red)', fontWeight: 700 }}>{(r.amount || 0).toLocaleString()} {currency}</span></td>
                     <td className="text-sm" style={{ maxWidth: 260 }}>
                       <span style={{ color: 'var(--text-1)' }}>{r.reason || '—'}</span>
                     </td>

@@ -1,13 +1,20 @@
-import { getApiBaseUrl } from './utils/serverConfig';
+import { getApiBaseUrl, getInstallSecret } from './utils/serverConfig';
 
 function getToken() {
   return localStorage.getItem('tc_token');
 }
 
-async function request(method, path, body, isFormData = false) {
-  const headers = {};
+function buildHeaders(extra = {}) {
+  const headers = { ...extra };
   const token = getToken();
   if (token) headers['Authorization'] = `Bearer ${token}`;
+  const secret = getInstallSecret();
+  if (secret) headers['X-Install-Secret'] = secret;
+  return headers;
+}
+
+async function request(method, path, body, isFormData = false) {
+  const headers = buildHeaders();
   if (body && !isFormData) headers['Content-Type'] = 'application/json';
 
   const res = await fetch(`${getApiBaseUrl()}${path}`, {
@@ -18,7 +25,21 @@ async function request(method, path, body, isFormData = false) {
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(err.error || 'Request failed');
+    const e = new Error(err.message || err.error || 'Request failed');
+    e.code = err.error;
+    e.status = res.status;
+    // If the install secret no longer matches the server (rotated, or this
+    // client was pointed at a different server), force the connection wizard
+    // to reappear so the user can re-enter it.
+    if (res.status === 401 && (e.code === 'install_secret_invalid' || e.code === 'install_secret_required')) {
+      try {
+        localStorage.removeItem('tc_connectionConfigured');
+        localStorage.removeItem('tc_token');
+      } catch {}
+      // Defer reload so the caller can finish unwinding cleanly.
+      setTimeout(() => { try { window.location.reload(); } catch {} }, 50);
+    }
+    throw e;
   }
   return res.json();
 }
@@ -28,6 +49,8 @@ export const api = {
   login: (email, password) => request('POST', '/auth/login', { email, password }),
   logout: () => request('POST', '/auth/logout'),
   me: () => request('GET', '/auth/me'),
+  changePassword: (currentPassword, newPassword) =>
+    request('POST', '/auth/change-password', { currentPassword, newPassword }),
 
   // Users
   getUsers: () => request('GET', '/users'),
@@ -89,11 +112,25 @@ export const api = {
   getAlerts: () => request('GET', '/alerts'),
   resolveAlert: (id) => request('PATCH', `/alerts/${id}/resolve`),
   resolveAllAlerts: () => request('PATCH', '/alerts/resolve-all'),
+
+  // Admin / system
+  getDiagnostics: () => request('GET', '/admin/diagnostics'),
+  getInstallSecretValue: () => request('GET', '/admin/install-secret'),
+  rotateInstallSecret: () => request('POST', '/admin/rotate-secret'),
+  // Backup is a binary download — handled via apiFetch.
+  // Restore is multipart upload — handled via apiFetch.
 };
 
 export async function apiFetch(path, options = {}) {
-  const headers = { ...(options.headers || {}) };
-  const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
+  const headers = { ...buildHeaders(), ...(options.headers || {}) };
   return fetch(`${getApiBaseUrl()}${path}`, { ...options, headers });
+}
+
+// Health check that does not require auth or install secret. Used by the
+// connection wizard to validate the server URL before asking for the secret.
+export async function pingServer(baseUrl) {
+  const url = (baseUrl || '').replace(/\/+$/, '');
+  const res = await fetch(`${url}/api/health`, { method: 'GET' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
 }

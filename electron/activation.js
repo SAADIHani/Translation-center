@@ -1,13 +1,27 @@
-const { app } = require('electron');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execSync } = require('child_process');
+const { DATA_DIR } = require('./paths');
 
 const CONFIG_FILE = 'config.json';
+const SHADOW_FILE = '.tcact';
 const SALT = 'you will never walk alone city';
 const TRIAL_DURATION_DAYS = 30;
+const CLOCK_TOLERANCE_MS = 60 * 60 * 1000; // 1 hour clock skew tolerance
+
+// Ed25519 public key. The matching PRIVATE key never ships with the app —
+// it lives only on the developer's signing machine, in the separate
+// TRANSLATION-APP-ACTIVATOR repo (scripts/generate-activation-key.js).
+const ACTIVATION_PUBLIC_KEY_PEM = `-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAefRyqJ86E/91MmAfq0e9kCNsiDLmJJfHGtuYsEeA2rE=
+-----END PUBLIC KEY-----`;
+
+function execSafe(cmd) {
+  try { return String(execSync(cmd, { stdio: ['pipe', 'pipe', 'ignore'] })); }
+  catch { return ''; }
+}
 
 function getTrialExpirationDate(firstUseAt) {
   const startedAt = Number(firstUseAt) || Date.now();
@@ -59,104 +73,190 @@ class ConfigEncryptionService {
 
 class ActivationManager {
   static getConfigPath() {
-    return path.join(app.getPath('userData'), CONFIG_FILE);
+    return path.join(DATA_DIR, CONFIG_FILE);
   }
 
-  static getHardwareUUIDs() {
-    return {
-      motherboardSerial: String(execSync('wmic baseboard get serialnumber')).split('\n')[1].trim(),
-      cpuId: String(execSync('wmic cpu get processorid')).split('\n')[1].trim(),
-    };
+  // A second, independent location for the firstUseAt timestamp. Deleting one
+  // is not enough to reset the trial — we always pick the minimum.
+  static getShadowPath() {
+    if (process.platform === 'win32') {
+      const base = process.env.PROGRAMDATA || process.env.ALLUSERSPROFILE || os.tmpdir();
+      return path.join(base, 'TranslationCenter', SHADOW_FILE);
+    }
+    if (process.platform === 'darwin') {
+      return path.join(os.homedir(), 'Library', 'Application Support', '.tc', SHADOW_FILE);
+    }
+    return path.join(os.homedir(), '.config', '.tc', SHADOW_FILE);
+  }
+
+  static readShadow(machineId) {
+    try {
+      const raw = fs.readFileSync(this.getShadowPath(), 'utf8');
+      const parsed = ConfigEncryptionService.decrypt(raw, machineId);
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  static writeShadow(data, machineId) {
+    try {
+      const p = this.getShadowPath();
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, ConfigEncryptionService.encrypt(data, machineId), { mode: 0o600 });
+    } catch { /* ignore — best-effort */ }
+  }
+
+  static getHardwareUUIDsWindows() {
+    // Prefer PowerShell (works on Win11 24H2 where wmic is gone); fall back to wmic.
+    const ps = (cmd) => execSafe(`powershell -NoProfile -Command "${cmd}"`).trim();
+    let board = ps('(Get-CimInstance Win32_BaseBoard).SerialNumber');
+    let cpu = ps('(Get-CimInstance Win32_Processor).ProcessorId');
+    if (!board) board = (execSafe('wmic baseboard get serialnumber').split('\n')[1] || '').trim();
+    if (!cpu) cpu = (execSafe('wmic cpu get processorid').split('\n')[1] || '').trim();
+    return { motherboardSerial: board, cpuId: cpu };
   }
 
   static generateMachineId() {
     const platform = os.platform();
 
     if (platform === 'win32') {
-      const info = this.getHardwareUUIDs();
-      const compositeString = Object.values(info).filter(Boolean).join('_');
+      const info = this.getHardwareUUIDsWindows();
+      const compositeString = Object.values(info).filter(Boolean).join('_') || os.hostname();
       return `v1:${crypto.createHash('sha256').update(compositeString + SALT).digest('hex')}`;
     }
 
     if (platform === 'darwin') {
-      const cpuSerial = String(
-        execSync('system_profiler SPHardwareDataType | grep "Serial Number" | cut -d: -f2 | xargs')
-      ).trim();
-      const diskId = String(execSync("diskutil info / | grep 'Volume UUID' | awk '{print $3}'")).trim();
+      const cpuSerial = execSafe('system_profiler SPHardwareDataType | grep "Serial Number" | cut -d: -f2 | xargs').trim();
+      const diskId = execSafe("diskutil info / | grep 'Volume UUID' | awk '{print $3}'").trim();
       return crypto.createHash('sha256').update(cpuSerial + diskId + SALT + cpuSerial).digest('hex').slice(0, 24);
     }
 
     if (platform === 'linux') {
-      const machineId = String(execSync('cat /etc/machine-id || cat /var/lib/dbus/machine-id')).trim();
-      const cpuId = String(execSync("cat /proc/cpuinfo | grep 'Serial' | cut -d: -f2")).trim();
+      const machineId = execSafe('cat /etc/machine-id || cat /var/lib/dbus/machine-id').trim();
+      const cpuId = execSafe("cat /proc/cpuinfo | grep 'Serial' | cut -d: -f2").trim();
       return crypto.createHash('sha256').update(machineId + SALT + cpuId).digest('hex').slice(0, 24);
     }
 
     throw new Error('Unsupported platform');
   }
 
-  static generateActivationKey(machineId) {
-    const obfuscationKey = `${machineId}${SALT}`.split('').reverse().join('');
-    const obfuscatedData = ConfigEncryptionService.xorObfuscate(machineId, obfuscationKey);
-    const keyComponents = [
-      crypto.createHash('sha256').update(machineId).digest('hex').slice(0, 8),
-      crypto.createHash('sha256').update(SALT).digest('hex').slice(0, 8),
-      crypto.createHash('sha256').update(obfuscationKey).digest('hex').slice(0, 8),
-      crypto.createHash('sha256').update(obfuscatedData).digest('hex').slice(0, 8),
-      crypto.createHash('sha256').update(machineId + obfuscatedData).digest('hex').slice(0, 8),
-    ];
-
-    return crypto
-      .createHash('sha512')
-      .update(keyComponents.join('|'))
-      .digest('hex')
-      .substring(0, 32)
-      .toUpperCase()
-      .replace(/(.{4})/g, '$1-')
-      .slice(0, -1);
+  // Format keys for humans: base32 (Crockford), groups of 5, '-' separator.
+  // Base32 keeps the alphabet to A-Z + 2-7, so '-' is unambiguously a separator
+  // and there is no ambiguous case-folding to worry about.
+  static base32Encode(buf) {
+    const ALPH = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = 0, value = 0, out = '';
+    for (let i = 0; i < buf.length; i++) {
+      value = (value << 8) | buf[i];
+      bits += 8;
+      while (bits >= 5) {
+        out += ALPH[(value >>> (bits - 5)) & 31];
+        bits -= 5;
+      }
+    }
+    if (bits > 0) out += ALPH[(value << (5 - bits)) & 31];
+    return out;
   }
 
+  static base32Decode(str) {
+    const ALPH = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    const clean = String(str || '').toUpperCase().replace(/[^A-Z2-7]/g, '');
+    let bits = 0, value = 0;
+    const out = [];
+    for (let i = 0; i < clean.length; i++) {
+      const idx = ALPH.indexOf(clean[i]);
+      if (idx < 0) return Buffer.alloc(0);
+      value = (value << 5) | idx;
+      bits += 5;
+      if (bits >= 8) {
+        out.push((value >>> (bits - 8)) & 0xff);
+        bits -= 8;
+      }
+    }
+    return Buffer.from(out);
+  }
+
+  static formatKey(signatureBuf) {
+    const b32 = this.base32Encode(signatureBuf);
+    return b32.match(/.{1,5}/g).join('-');
+  }
+
+  // Verify a signed activation key. The key is base32(Ed25519 signature)
+  // over the message "v2:<machineId>".
   static validateActivationKey(machineId, activationKey) {
-    return this.generateActivationKey(machineId) === activationKey;
+    try {
+      const sig = this.base32Decode(activationKey);
+      if (sig.length !== 64) return false;
+      const msg = Buffer.from(`v2:${machineId}`, 'utf8');
+      return crypto.verify(null, msg, ACTIVATION_PUBLIC_KEY_PEM, sig);
+    } catch {
+      return false;
+    }
   }
 
   static readActivationConfig() {
     const machineId = this.generateMachineId();
+    let config;
 
     try {
       const encrypted = fs.readFileSync(this.getConfigPath(), 'utf8');
-      const config = ConfigEncryptionService.decrypt(encrypted, machineId);
-      const firstUseAt = Number(config.firstUseAt) || Date.now();
-      const normalized = {
-        machineId,
-        activationKey: config.activationKey || '',
-        firstUseAt,
-        trialExpirationDate: getTrialExpirationDate(firstUseAt),
-      };
-      this.writeActivationConfig(normalized);
-      return normalized;
+      config = ConfigEncryptionService.decrypt(encrypted, machineId);
     } catch {
-      const firstUseAt = Date.now();
-      const initialConfig = {
-        machineId,
-        activationKey: '',
-        firstUseAt,
-        trialExpirationDate: getTrialExpirationDate(firstUseAt),
-      };
-      this.writeActivationConfig(initialConfig);
-      return initialConfig;
+      config = { machineId, activationKey: '', firstUseAt: Date.now(), lastSeenAt: Date.now() };
     }
+
+    // Cross-check shadow store; take the EARLIEST firstUseAt and HIGHEST lastSeenAt.
+    const shadow = this.readShadow(machineId);
+    const now = Date.now();
+    const firstUseAt = Math.min(
+      Number(config.firstUseAt) || now,
+      Number(shadow?.firstUseAt) || now
+    );
+    const lastSeenAt = Math.max(
+      Number(config.lastSeenAt) || now,
+      Number(shadow?.lastSeenAt) || now,
+      now // also bump to current time
+    );
+
+    const normalized = {
+      machineId,
+      activationKey: config.activationKey || '',
+      firstUseAt,
+      lastSeenAt,
+      trialExpirationDate: getTrialExpirationDate(firstUseAt),
+    };
+
+    this.writeActivationConfig(normalized);
+    return { ...normalized, _previousLastSeen: Math.max(Number(config.lastSeenAt) || 0, Number(shadow?.lastSeenAt) || 0) };
   }
 
   static writeActivationConfig(config) {
     const encrypted = ConfigEncryptionService.encrypt(config, config.machineId);
     fs.writeFileSync(this.getConfigPath(), encrypted, { mode: 0o600 });
+    this.writeShadow(
+      { firstUseAt: config.firstUseAt, lastSeenAt: config.lastSeenAt, activationKey: config.activationKey || '' },
+      config.machineId
+    );
   }
 
   static getActivationInfo() {
     const config = this.readActivationConfig();
     const isActivated = !!config.activationKey && this.validateActivationKey(config.machineId, config.activationKey);
-    const remainingTrialDays = Math.max(0, Math.ceil((config.trialExpirationDate - Date.now()) / (24 * 60 * 60 * 1000)));
+
+    // Clock rollback detection: if the highest previously-seen time is more
+    // than CLOCK_TOLERANCE_MS in the future of "now", the user moved the clock
+    // backward. Treat trial as expired.
+    const previousLastSeen = config._previousLastSeen || 0;
+    const clockRolledBack = previousLastSeen - Date.now() > CLOCK_TOLERANCE_MS;
+
+    const remainingTrialDays = Math.max(
+      0,
+      Math.ceil((config.trialExpirationDate - Date.now()) / (24 * 60 * 60 * 1000))
+    );
+
+    const isTrialActive = !isActivated && !clockRolledBack && remainingTrialDays > 0;
+
     return {
       machineId: config.machineId,
       isActivated,
@@ -164,8 +264,9 @@ class ActivationManager {
       firstUseAt: config.firstUseAt,
       trialExpirationDate: config.trialExpirationDate,
       trialDurationDays: TRIAL_DURATION_DAYS,
-      isTrialActive: !isActivated && remainingTrialDays > 0,
-      remainingTrialDays,
+      isTrialActive,
+      remainingTrialDays: clockRolledBack ? 0 : remainingTrialDays,
+      clockRolledBack,
     };
   }
 
@@ -177,4 +278,4 @@ class ActivationManager {
   }
 }
 
-module.exports = { ActivationManager };
+module.exports = { ActivationManager, ACTIVATION_PUBLIC_KEY_PEM };

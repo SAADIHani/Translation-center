@@ -2,7 +2,7 @@ const router = require('express').Router();
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { getDb } = require('../db');
-const { hashToken, getBearerToken } = require('../middleware');
+const { hashToken, getBearerToken, requireAuth } = require('../middleware');
 
 const loginAttempts = new Map();
 const MAX_ATTEMPTS = 5;
@@ -46,33 +46,44 @@ function clearAttempts(req, email) {
 
 // POST /api/auth/login
 router.post('/login', (req, res) => {
-  const { email, password } = req.body;
-  if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
-  const retryAfter = checkRateLimit(req, email);
-  if (retryAfter) return res.status(429).json({ error: `Too many login attempts. Try again in ${retryAfter}s` });
+  try {
+    const { email, password } = req.body || {};
+    if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
+    const retryAfter = checkRateLimit(req, email);
+    if (retryAfter) return res.status(429).json({ error: `Too many login attempts. Try again in ${retryAfter}s` });
 
-  const db = getDb();
-  const user = db.prepare('SELECT * FROM users WHERE email=? AND is_active=1').get(email.toLowerCase());
-  if (!user) {
-    recordFailedAttempt(req, email);
-    return res.status(401).json({ error: 'Invalid credentials' });
+    const db = getDb();
+    const user = db.prepare('SELECT * FROM users WHERE email=? AND is_active=1').get(String(email).toLowerCase());
+    if (!user) {
+      recordFailedAttempt(req, email);
+      return res.status(401).json({ error: 'Invalid credentials' });
+    }
+
+    let valid = false;
+    try {
+      valid = bcrypt.compareSync(password, user.password_hash || '');
+    } catch (e) {
+      console.error('[auth] bcrypt compare failed:', e);
+      return res.status(500).json({ error: 'Auth backend error' });
+    }
+    if (!valid) {
+      recordFailedAttempt(req, email);
+      return res.status(401).json({ error: 'Invalid credentials' });
+    }
+
+    const token = crypto.randomBytes(32).toString('hex');
+    const now = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
+    db.prepare('INSERT INTO sessions (user_id, token_hash, expires_at, last_seen_at, created_at) VALUES (?,?,?,?,?)')
+      .run(user.id, hashToken(token), expiresAt, now, now);
+    clearAttempts(req, email);
+
+    const { password_hash, ...safeUser } = user;
+    res.json({ token, user: safeUser });
+  } catch (err) {
+    console.error('[auth] login crashed:', err);
+    res.status(500).json({ error: 'Login failed' });
   }
-
-  const valid = bcrypt.compareSync(password, user.password_hash);
-  if (!valid) {
-    recordFailedAttempt(req, email);
-    return res.status(401).json({ error: 'Invalid credentials' });
-  }
-
-  const token = crypto.randomBytes(32).toString('hex');
-  const now = new Date().toISOString();
-  const expiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
-  db.prepare('INSERT INTO sessions (user_id, token_hash, expires_at, last_seen_at, created_at) VALUES (?,?,?,?,?)')
-    .run(user.id, hashToken(token), expiresAt, now, now);
-  clearAttempts(req, email);
-
-  const { password_hash, ...safeUser } = user;
-  res.json({ token, user: safeUser });
 });
 
 // POST /api/auth/logout
@@ -95,6 +106,53 @@ router.get('/me', (req, res) => {
   }
   const user = db.prepare('SELECT id,name,email,role,post_id,preferred_language,is_active,created_at FROM users WHERE id=?').get(session.user_id);
   res.json(user);
+});
+
+// POST /api/auth/change-password — self-service password change
+// Requires the current password to prove identity.
+router.post('/change-password', requireAuth, async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ error: 'Current and new password are required' });
+    }
+    if (String(newPassword).length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters' });
+    }
+    if (currentPassword === newPassword) {
+      return res.status(400).json({ error: 'New password must be different from the current one' });
+    }
+
+    const db = getDb();
+    const user = db.prepare('SELECT id, password_hash FROM users WHERE id=? AND is_active=1').get(req.user.id);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+
+    let valid = false;
+    try {
+      valid = bcrypt.compareSync(currentPassword, user.password_hash || '');
+    } catch (e) {
+      console.error('[auth] change-password compare failed:', e);
+      return res.status(500).json({ error: 'Auth backend error' });
+    }
+    if (!valid) return res.status(401).json({ error: 'Current password is incorrect' });
+
+    const hash = await bcrypt.hash(newPassword, 10);
+    db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hash, user.id);
+
+    // Invalidate all other sessions; keep the current one so the user stays signed in.
+    const currentToken = getBearerToken(req);
+    if (currentToken) {
+      db.prepare('DELETE FROM sessions WHERE user_id=? AND token_hash<>?')
+        .run(user.id, hashToken(currentToken));
+    } else {
+      db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id);
+    }
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[auth] change-password crashed:', err);
+    res.status(500).json({ error: 'Change password failed' });
+  }
 });
 
 module.exports = router;
