@@ -35,7 +35,7 @@ If the installer is not run as Administrator and you pick Server or Both, it wil
 1. Right-click `TranslationCenterDesktop-Setup-X.Y.Z.exe` → **Run as administrator**.
 2. Choose install location (default is fine).
 3. On the **Setup Mode** page, select **Server only** (or **Both** if you want to also use this PC as a workstation).
-4. Finish the installer. The Windows Service `TranslationCenterService` is registered, the firewall rule is added (TCP 3001, private + domain profiles only), and the service is started.
+4. Finish the installer. The Windows Service `TranslationCenterService` is registered, forced to **Automatic** startup, configured to auto-restart after failure, the firewall rule is added (TCP 3001, private + domain profiles only), and the service is started immediately in the background.
 5. Note the server IP:
    ```
    ipconfig
@@ -57,6 +57,7 @@ If the installer is not run as Administrator and you pick Server or Both, it wil
    curl http://localhost:3001/api/health
    ```
    Expected: `{"ok":true,"service":"translation-center","mode":"service"}`
+8. Reboot test: after Windows starts, the server should already be running before opening the desktop app. If you install in **Both** mode, the desktop UI connects to the local Windows service and does not launch a second backend process.
 
 ### 3.2 On each client PC
 

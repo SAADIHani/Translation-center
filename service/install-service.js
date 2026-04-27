@@ -76,6 +76,20 @@ function addFirewallRule() {
   }
 }
 
+function configureServiceStartup() {
+  try {
+    execSync(`sc config "${SERVICE_NAME}" start= auto`, { stdio: 'inherit' });
+  } catch (err) {
+    console.warn('[install] failed to set startup type to automatic:', err.message);
+  }
+
+  try {
+    execSync(`sc failure "${SERVICE_NAME}" reset= 86400 actions= restart/5000/restart/15000/restart/30000`, { stdio: 'inherit' });
+  } catch (err) {
+    console.warn('[install] failed to configure service recovery:', err.message);
+  }
+}
+
 const electronExe = findElectronExe();
 if (!electronExe) {
   console.error('[install] could not locate TranslationCenterDesktop.exe (Electron runtime). Aborting.');
@@ -104,12 +118,14 @@ const svc = new Service({
 
 svc.on('install', () => {
   console.log(`[install] service "${SERVICE_NAME}" installed`);
+  configureServiceStartup();
   addFirewallRule();
   svc.start();
 });
 
 svc.on('alreadyinstalled', () => {
   console.log(`[install] service "${SERVICE_NAME}" already installed; restarting`);
+  configureServiceStartup();
   addFirewallRule();
   try { svc.restart(); } catch { svc.start(); }
 });

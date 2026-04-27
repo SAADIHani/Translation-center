@@ -1,5 +1,6 @@
 const os = require('os');
 const path = require('path');
+const { isServiceInstallMode } = require('./installMode');
 
 const APP_DATA_FOLDER = 'translation-center-app';
 
@@ -37,7 +38,7 @@ function getDataDir() {
   }
 
   // Service mode (no Electron) → use a system-wide location on Windows.
-  if (process.env.TRANSLATION_CENTER_SERVICE_MODE === '1') {
+  if (process.env.TRANSLATION_CENTER_SERVICE_MODE === '1' || isServiceInstallMode()) {
     const svc = getServiceDataDir();
     if (svc) return svc;
   }

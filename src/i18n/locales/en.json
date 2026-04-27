@@ -288,6 +288,7 @@
     "serverUrl": "Server address",
     "serverUrlPlaceholder": "http://192.168.1.10:3001",
     "serverUrlHint": "Example: use the local IP of the machine hosting the app server.",
+    "serverUrlServiceManagedHint": "This machine is installed in Server/Both mode. The desktop app is locked to the local Windows service at http://127.0.0.1:3001.",
     "saveConfig": "Save configuration",
     "configSaved": "Configuration saved",
     "resetConnection": "Reset connection",

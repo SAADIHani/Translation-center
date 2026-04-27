@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
 import { useSocket } from '../context/SocketContext';
-import { getServerBaseUrl, setServerBaseUrl } from '../utils/serverConfig';
+import { getServerBaseUrl, setServerBaseUrl, loadRuntimeInfo, isServiceManagedRuntime } from '../utils/serverConfig';
 import { resetConnection } from '../components/ConnectionGate';
 import { api, apiFetch } from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -16,6 +16,7 @@ export default function ParametersPage() {
   const [activationInfo, setActivationInfo] = useState({ machineId: '', isActivated: false, isTrialActive: false, remainingTrialDays: 0, trialDurationDays: 30 });
   const [savingConfig, setSavingConfig] = useState(false);
   const [activating, setActivating] = useState(false);
+  const [serviceManagedMode, setServiceManagedMode] = useState(false);
 
   // System tab state (admin only)
   const isStrictAdmin = user?.role === 'admin';
@@ -33,11 +34,18 @@ export default function ParametersPage() {
   const [pwBusy, setPwBusy] = useState(false);
 
   useEffect(() => {
-    setServerUrlState(getServerBaseUrl());
-    loadActivationInfo();
-    if (user?.role === 'admin') {
-      loadDiagnostics();
-    }
+    let cancelled = false;
+    (async () => {
+      await loadRuntimeInfo();
+      if (cancelled) return;
+      setServiceManagedMode(isServiceManagedRuntime());
+      setServerUrlState(getServerBaseUrl());
+      loadActivationInfo();
+      if (user?.role === 'admin') {
+        loadDiagnostics();
+      }
+    })();
+    return () => { cancelled = true; };
   }, [user?.role]);
 
   async function loadActivationInfo() {
@@ -330,12 +338,13 @@ export default function ParametersPage() {
                 value={serverUrl}
                 onChange={(e) => setServerUrlState(e.target.value)}
                 placeholder={t('parameters.serverUrlPlaceholder')}
+                disabled={serviceManagedMode}
               />
-              <div className="form-hint">{t('parameters.serverUrlHint')}</div>
+              <div className="form-hint">{serviceManagedMode ? t('parameters.serverUrlServiceManagedHint') : t('parameters.serverUrlHint')}</div>
             </div>
 
             <div className="parameters-actions">
-              <button className="btn btn-primary" onClick={handleSaveConfig} disabled={savingConfig}>
+              <button className="btn btn-primary" onClick={handleSaveConfig} disabled={savingConfig || serviceManagedMode}>
                 {savingConfig ? t('common.saving') : t('parameters.saveConfig')}
               </button>
               <button

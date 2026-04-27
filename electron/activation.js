@@ -11,9 +11,9 @@ const SALT = 'you will never walk alone city';
 const TRIAL_DURATION_DAYS = 30;
 const CLOCK_TOLERANCE_MS = 60 * 60 * 1000; // 1 hour clock skew tolerance
 
-// Ed25519 public key. The matching PRIVATE key never ships with the app —
-// it lives only on the developer's signing machine, in the separate
-// TRANSLATION-APP-ACTIVATOR repo (scripts/generate-activation-key.js).
+// Ed25519 public key. The matching PRIVATE key never ships with the app.
+// Windows Server/Both installs store activation state in ProgramData so the
+// background service and the desktop UI share the same license status.
 const ACTIVATION_PUBLIC_KEY_PEM = `-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAefRyqJ86E/91MmAfq0e9kCNsiDLmJJfHGtuYsEeA2rE=
 -----END PUBLIC KEY-----`;

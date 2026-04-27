@@ -3,10 +3,13 @@ const path = require('path');
 const fs   = require('fs');
 const { startServer } = require('./server');
 const { ActivationManager } = require('./activation');
+const { getInstallMode, isServiceInstallMode } = require('./installMode');
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 const isWindows = process.platform === 'win32';
 const APP_URL = 'http://127.0.0.1:3001';
+const installMode = getInstallMode();
+const serviceManagedMode = !isDev && isWindows && isServiceInstallMode(installMode);
 
 process.env.ELECTRON_RENDERER_MODE = isDev ? 'dev' : 'prod';
 
@@ -19,6 +22,24 @@ let mainWindow;
 let serverInstance; // http.Server reference so we can close it on quit
 // Map of taskId → chokidar watcher (so we can stop old ones)
 const watchers = new Map();
+
+async function waitForServer(url, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${url}/api/health`);
+      if (res.ok) return;
+      lastError = new Error(`HTTP ${res.status}`);
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+
+  throw new Error(`Timed out waiting for the Translation Center service at ${url}: ${lastError?.message || 'unknown error'}`);
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -54,7 +75,11 @@ function createWindow() {
 
 app.whenReady().then(async () => {
   try {
-    serverInstance = await startServer();
+    if (serviceManagedMode) {
+      await waitForServer(APP_URL);
+    } else {
+      serverInstance = await startServer();
+    }
     createWindow();
   } catch (error) {
     dialog.showErrorBox('Startup Error', error?.stack || String(error));
@@ -165,4 +190,12 @@ ipcMain.handle('activation:get-info', async () => {
 
 ipcMain.handle('activation:validate-key', async (_event, key) => {
   return ActivationManager.setActivationKey(String(key || '').trim());
+});
+
+ipcMain.handle('app:get-runtime-info', async () => {
+  return {
+    installMode,
+    serviceManagedMode,
+    appUrl: APP_URL,
+  };
 });

@@ -28,4 +28,5 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   getActivationInfo: () => ipcRenderer.invoke('activation:get-info'),
   validateActivationKey: (key) => ipcRenderer.invoke('activation:validate-key', key),
+  getRuntimeInfo: () => ipcRenderer.invoke('app:get-runtime-info'),
 });

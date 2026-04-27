@@ -1,16 +1,43 @@
 const STORAGE_KEY = 'tc_serverBaseUrl';
 const SECRET_KEY = 'tc_installSecret';
 
+let runtimeInfoCache = null;
+
 function getFallbackBaseUrl() {
   return window.location.origin.startsWith('http') ? window.location.origin : 'http://localhost:3001';
 }
 
+function getServiceManagedBaseUrl() {
+  const appUrl = runtimeInfoCache?.appUrl;
+  return appUrl && /^https?:\/\//.test(appUrl) ? appUrl : 'http://127.0.0.1:3001';
+}
+
+export async function loadRuntimeInfo() {
+  if (runtimeInfoCache !== null) return runtimeInfoCache;
+  try {
+    runtimeInfoCache = await window.electronAPI?.getRuntimeInfo?.() || null;
+  } catch {
+    runtimeInfoCache = null;
+  }
+  return runtimeInfoCache;
+}
+
+export function isServiceManagedRuntime() {
+  return Boolean(runtimeInfoCache?.serviceManagedMode);
+}
+
 export function normalizeServerBaseUrl(url) {
+  if (isServiceManagedRuntime()) {
+    return getServiceManagedBaseUrl();
+  }
   const trimmed = (url || '').trim().replace(/\/+$/, '');
   return trimmed || getFallbackBaseUrl();
 }
 
 export function getServerBaseUrl() {
+  if (isServiceManagedRuntime()) {
+    return getServiceManagedBaseUrl();
+  }
   try {
     return normalizeServerBaseUrl(localStorage.getItem(STORAGE_KEY));
   } catch {
@@ -19,6 +46,7 @@ export function getServerBaseUrl() {
 }
 
 export function setServerBaseUrl(url) {
+  if (isServiceManagedRuntime()) return;
   localStorage.setItem(STORAGE_KEY, normalizeServerBaseUrl(url));
 }
 
@@ -27,6 +55,7 @@ export function getInstallSecret() {
 }
 
 export function setInstallSecret(secret) {
+  if (isServiceManagedRuntime()) return;
   try { localStorage.setItem(SECRET_KEY, String(secret || '').trim()); } catch {}
 }
 

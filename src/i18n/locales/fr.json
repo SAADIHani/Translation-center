@@ -288,6 +288,7 @@
     "serverUrl": "Adresse du serveur",
     "serverUrlPlaceholder": "http://192.168.1.10:3001",
     "serverUrlHint": "Exemple : utilisez l'IP locale de la machine qui héberge le serveur de l'application.",
+    "serverUrlServiceManagedHint": "Cette machine est installée en mode Serveur / Les deux. L'application de bureau est verrouillée sur le service Windows local à l'adresse http://127.0.0.1:3001.",
     "saveConfig": "Enregistrer la configuration",
     "configSaved": "Configuration enregistrée",
     "resetConnection": "Réinitialiser la connexion",

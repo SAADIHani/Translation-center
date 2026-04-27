@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { useTranslation, Trans } from 'react-i18next';
 import i18n from '../i18n';
 import {
+  loadRuntimeInfo, isServiceManagedRuntime,
   getServerBaseUrl, setServerBaseUrl,
   getInstallSecret, setInstallSecret,
   isLoopbackTarget, clearServerConfig,
@@ -34,6 +35,11 @@ function getLastTarget() {
 }
 
 export function resetConnection() {
+  if (isServiceManagedRuntime()) {
+    clearAuthToken();
+    window.location.reload();
+    return;
+  }
   clearServerConfig();
   clearConfigured();
   clearAuthToken();
@@ -49,11 +55,27 @@ export default function ConnectionGate({ children }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState(null);
+  const [runtimeReady, setRuntimeReady] = useState(!window.electronAPI);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      await loadRuntimeInfo();
+      if (!cancelled) setRuntimeReady(true);
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   // Auto-skip the wizard when the page itself is loaded from the server
   // (the bundled UI on the server PC). Loopback target → no secret needed.
   useEffect(() => {
-    if (configured) return;
+    if (!runtimeReady || configured) return;
+    if (isServiceManagedRuntime()) {
+      clearAuthToken();
+      markConfigured(getServerBaseUrl());
+      setConfigured(true);
+      return;
+    }
     if (isLoopbackTarget()) {
       try {
         const origin = window.location.origin;
@@ -63,7 +85,7 @@ export default function ConnectionGate({ children }) {
       markConfigured(window.location.origin);
       setConfigured(true);
     }
-  }, [configured]);
+  }, [configured, runtimeReady]);
 
   const finishConfigured = useCallback((target) => {
     const last = getLastTarget();
@@ -121,6 +143,7 @@ export default function ConnectionGate({ children }) {
     }
   }, [secret, finishConfigured, t]);
 
+  if (!runtimeReady) return null;
   if (configured) return children;
 
   const changeLang = (lang) => {
