@@ -11,6 +11,7 @@ const { initDb, getDb } = require('./db');
 const { DATA_DIR, STORAGE_DIR } = require('./paths');
 const authRoutes = require('./routes/auth');
 const userRoutes = require('./routes/users');
+const clientRoutes = require('./routes/clients');
 const postRoutes = require('./routes/posts');
 const taskRoutes = require('./routes/tasks');
 const paymentRoutes = require('./routes/payments');
@@ -18,8 +19,12 @@ const reportRoutes = require('./routes/reports');
 const alertRoutes = require('./routes/alerts');
 const caisseRoutes = require('./routes/caisse');
 const adminRoutes = require('./routes/admin');
+const deliveryCompanyRoutes = require('./routes/deliveryCompanies');
+const documentTypeRoutes = require('./routes/documentTypes');
+const { ActivationManager } = require('./activation');
 const { canAccessTask, hashToken } = require('./middleware');
 const { requireInstallSecret, getOrCreateSecret } = require('./installSecret');
+const { getDataAbsolutePath, hasUnsafeRelativeStoragePath, normalizeRelativeStoragePath } = require('./taskHelpers');
 
 const PORT = Number(process.env.TRANSLATION_CENTER_PORT) || 3001;
 // Service mode → bind to all interfaces so other LAN PCs can connect.
@@ -115,6 +120,10 @@ async function startServer() {
           styleSrc: ["'self'", "'unsafe-inline'"],
           imgSrc: ["'self'", 'data:', 'blob:'],
           fontSrc: ["'self'", 'data:'],
+          // Client posts connect to plain HTTP LAN servers; if Helmet keeps its
+          // default upgrade-insecure-requests directive, Chromium silently
+          // rewrites those requests to HTTPS and the login/health calls fail.
+          upgradeInsecureRequests: null,
           connectSrc: [
             "'self'",
             'ws:', 'wss:', 'http:', 'https:', // client may target any LAN backend
@@ -157,6 +166,13 @@ async function startServer() {
     res.json({ ok: true, service: 'translation-center', mode: SERVICE_MODE ? 'service' : 'standalone' });
   });
 
+  app.get('/api/activation-info', SERVICE_MODE ? requireInstallSecret : (_req, _res, next) => next(), (_req, res) => {
+    res.json({
+      ...ActivationManager.getActivationInfo(),
+      source: 'server',
+    });
+  });
+
   // Install secret guard runs before any auth/file routes when in service mode.
   // In single-machine (Electron-only) mode the secret is unnecessary noise, so
   // we skip it. The middleware itself also bypasses loopback requests.
@@ -169,13 +185,20 @@ async function startServer() {
   // Authenticated file serving for editor
   const { requireAuth } = require('./middleware');
   app.use('/api/files', requireAuth, (req, res, next) => {
-    const relPath = req.path.replace(/^\//, ''); // strip leading slash
-    if (!relPath) return res.status(400).json({ error: 'No path specified' });
-    const absPath = path.join(DATA_DIR, relPath);
+    const rawRelPath = req.path.replace(/^\//, ''); // strip leading slash
+    if (!rawRelPath) return res.status(400).json({ error: 'No path specified' });
+    if (hasUnsafeRelativeStoragePath(rawRelPath)) return res.status(403).json({ error: 'Forbidden' });
+    const relPath = normalizeRelativeStoragePath(rawRelPath);
+    const absPath = getDataAbsolutePath(relPath);
     if (!absPath.startsWith(DATA_DIR)) return res.status(403).json({ error: 'Forbidden' });
     if (!fs.existsSync(absPath)) return res.status(404).json({ error: 'File not found' });
     const db = getDb();
-    const file = db.prepare('SELECT task_id FROM task_files WHERE file_path=?').get(relPath);
+    const file = db.prepare(`
+      SELECT task_id
+      FROM task_files
+      WHERE file_path=? OR REPLACE(file_path, '\\', '/')=?
+      LIMIT 1
+    `).get(relPath, relPath);
     if (!file) return res.status(404).json({ error: 'File not registered' });
     const task = db.prepare('SELECT id, assigned_to, validated_by, status, created_by FROM tasks WHERE id=?').get(file.task_id);
     if (!task || !canAccessTask(req.user, task)) return res.status(403).json({ error: 'Forbidden' });
@@ -191,12 +214,15 @@ async function startServer() {
 
   app.use('/api/auth', authRoutes);
   app.use('/api/users', userRoutes);
+  app.use('/api/clients', clientRoutes);
   app.use('/api/posts', postRoutes);
   app.use('/api/tasks', taskRoutes);
   app.use('/api/payments', paymentRoutes);
   app.use('/api/reports', reportRoutes);
   app.use('/api/alerts', alertRoutes);
   app.use('/api/caisse', caisseRoutes);
+  app.use('/api/delivery-companies', deliveryCompanyRoutes);
+  app.use('/api/document-types', documentTypeRoutes);
   app.use('/api/admin', adminRoutes);
 
   if (!isDev) {
@@ -236,7 +262,7 @@ async function startServer() {
     const now = new Date().toISOString();
     const overdue = db.prepare(`
       SELECT id, client_name FROM tasks
-      WHERE deadline < ? AND status NOT IN ('completed','cancelled')
+      WHERE datetime(deadline) < datetime(?) AND status NOT IN ('completed','cancelled')
     `).all(now);
 
     overdue.forEach((task) => {

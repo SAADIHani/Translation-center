@@ -8,6 +8,7 @@ import StatusBadge from '../components/StatusBadge';
 import DateRangeFilter from '../components/DateRangeFilter';
 import PaginationControls from '../components/PaginationControls';
 import { getPresetRange, isWithinDateRange, paginate } from '../utils/dateFilters';
+import { summarizeTranslationPairs } from '../utils/translationPairs';
 
 export default function ValidationQueuePage() {
   const { t } = useTranslation();
@@ -176,7 +177,7 @@ function TaskQueueCard({ task, isOverdue, isMine, claiming, onClaim, onOpen, t }
             )}
           </div>
           <div style={{ display: 'flex', gap: 16, fontSize: 12, color: 'var(--text-3)' }}>
-            <span>{task.source_language} → {task.target_language}</span>
+            <span>{summarizeTranslationPairs(task)}</span>
             <span>🕐 {new Date(task.deadline).toLocaleDateString()}</span>
             {task.assigned_to_name && <span>👤 {task.assigned_to_name}</span>}
           </div>

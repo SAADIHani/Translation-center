@@ -4,11 +4,22 @@ import i18n from '../i18n';
 
 const AuthContext = createContext(null);
 
+function applyTheme(theme) {
+  const nextTheme = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', nextTheme);
+  try { localStorage.setItem('tc_theme', nextTheme); } catch {}
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    try {
+      applyTheme(localStorage.getItem('tc_theme') || 'light');
+    } catch {
+      applyTheme('light');
+    }
     const token = localStorage.getItem('tc_token');
     if (token) {
       api.me()
@@ -18,8 +29,13 @@ export function AuthProvider({ children }) {
             i18n.changeLanguage(u.preferred_language);
             localStorage.setItem('tc_lang', u.preferred_language);
           }
+          applyTheme(u.theme_preference || 'light');
         })
-        .catch(() => localStorage.removeItem('tc_token'))
+        .catch((err) => {
+          if (err?.status === 401 || err?.status === 403) {
+            localStorage.removeItem('tc_token');
+          }
+        })
         .finally(() => setLoading(false));
     } else {
       setLoading(false);
@@ -34,6 +50,7 @@ export function AuthProvider({ children }) {
       i18n.changeLanguage(u.preferred_language);
       localStorage.setItem('tc_lang', u.preferred_language);
     }
+    applyTheme(u.theme_preference || 'light');
     return u;
   }, []);
 
@@ -51,8 +68,15 @@ export function AuthProvider({ children }) {
     setUser((u) => ({ ...u, preferred_language: lang }));
   }, [user]);
 
+  const updateTheme = useCallback(async (theme) => {
+    if (!user) return;
+    await api.setTheme(user.id, theme);
+    applyTheme(theme);
+    setUser((currentUser) => ({ ...currentUser, theme_preference: theme }));
+  }, [user]);
+
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, updateLanguage }}>
+    <AuthContext.Provider value={{ user, loading, login, logout, updateLanguage, updateTheme }}>
       {children}
     </AuthContext.Provider>
   );

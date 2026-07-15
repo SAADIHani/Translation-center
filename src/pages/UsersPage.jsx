@@ -66,6 +66,7 @@ export default function UsersPage() {
     if (!form.name.trim()) errs.name = t('validation.required');
     if (!form.email.trim()) errs.email = t('validation.required');
     if (!editUser && !form.password.trim()) errs.password = t('validation.required');
+    if (form.password.trim() && form.password.trim().length < 6) errs.password = t('parameters.pwTooShort');
     if (!form.role) errs.role = t('validation.required');
     return errs;
   }
@@ -77,6 +78,7 @@ export default function UsersPage() {
     setSaving(true);
     try {
       const payload = { ...form };
+      payload.password = payload.password?.trim() || '';
       if (!payload.password) delete payload.password;
       if (!payload.post_id) payload.post_id = null;
 

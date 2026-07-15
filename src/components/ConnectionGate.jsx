@@ -4,7 +4,11 @@ import i18n from '../i18n';
 import {
   loadRuntimeInfo, isServiceManagedRuntime,
   getServerBaseUrl, setServerBaseUrl,
+  prepareServerBaseUrl,
+  getStoredServerBaseUrl,
   getInstallSecret, setInstallSecret,
+  isClientInstallRuntime,
+  isLoopbackUrl,
   isLoopbackTarget, clearServerConfig,
 } from '../utils/serverConfig';
 import { pingServer } from '../api';
@@ -50,7 +54,7 @@ export default function ConnectionGate({ children }) {
   const { t } = useTranslation();
   const [configured, setConfigured] = useState(isConfigured());
   const [step, setStep] = useState('url'); // 'url' | 'secret' | 'done'
-  const [url, setUrl] = useState(getServerBaseUrl());
+  const [url, setUrl] = useState('');
   const [secret, setSecret] = useState(getInstallSecret());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -61,31 +65,29 @@ export default function ConnectionGate({ children }) {
     let cancelled = false;
     (async () => {
       await loadRuntimeInfo();
-      if (!cancelled) setRuntimeReady(true);
+      if (cancelled) return;
+
+      const savedTarget = getStoredServerBaseUrl();
+
+      if (isClientInstallRuntime()) {
+        if (!savedTarget || isLoopbackUrl(savedTarget)) {
+          clearServerConfig();
+          clearConfigured();
+          clearAuthToken();
+          setConfigured(false);
+          setStep('url');
+          setUrl('');
+        } else {
+          setUrl(savedTarget);
+        }
+      } else {
+        setUrl(savedTarget || getServerBaseUrl());
+      }
+
+      setRuntimeReady(true);
     })();
     return () => { cancelled = true; };
   }, []);
-
-  // Auto-skip the wizard when the page itself is loaded from the server
-  // (the bundled UI on the server PC). Loopback target → no secret needed.
-  useEffect(() => {
-    if (!runtimeReady || configured) return;
-    if (isServiceManagedRuntime()) {
-      clearAuthToken();
-      markConfigured(getServerBaseUrl());
-      setConfigured(true);
-      return;
-    }
-    if (isLoopbackTarget()) {
-      try {
-        const origin = window.location.origin;
-        if (origin && origin.startsWith('http')) setServerBaseUrl(origin);
-      } catch {}
-      clearAuthToken();
-      markConfigured(window.location.origin);
-      setConfigured(true);
-    }
-  }, [configured, runtimeReady]);
 
   const finishConfigured = useCallback((target) => {
     const last = getLastTarget();
@@ -96,12 +98,38 @@ export default function ConnectionGate({ children }) {
     setConfigured(true);
   }, []);
 
+  // Auto-skip the wizard when the page itself is loaded from the server
+  // (the bundled UI on the server PC). Loopback target → no secret needed.
+  useEffect(() => {
+    if (!runtimeReady || configured) return;
+    if (isServiceManagedRuntime()) {
+      finishConfigured(getServerBaseUrl());
+      return;
+    }
+    if (isClientInstallRuntime()) {
+      return;
+    }
+    if (isLoopbackTarget()) {
+      finishConfigured(getServerBaseUrl());
+    }
+  }, [configured, finishConfigured, runtimeReady]);
+
   const testUrl = useCallback(async () => {
     setError('');
+    const prepared = prepareServerBaseUrl(url);
+    if (!prepared.ok) {
+      setError(
+        prepared.reason === 'scheme'
+          ? t('connectionGate.errorUrlScheme')
+          : t('connectionGate.errorUrlInvalid')
+      );
+      return;
+    }
+
     setBusy(true);
     try {
-      const cleaned = url.trim().replace(/\/+$/, '');
-      if (!/^https?:\/\//.test(cleaned)) throw new Error(t('connectionGate.errorUrlScheme'));
+      const cleaned = prepared.normalized;
+      setUrl(cleaned);
       const health = await pingServer(cleaned);
       setInfo(health);
       setServerBaseUrl(cleaned);

@@ -3,6 +3,15 @@ import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
+import ExpenseQuickAction from './ExpenseQuickAction';
+import {
+  canAccessCaisse,
+  canAccessReports,
+  canAccessSettings,
+  canCreateTasks,
+  canManageClients,
+  canUseValidationQueue,
+} from '../utils/permissions';
 
 export default function AppLayout() {
   const { t } = useTranslation();
@@ -15,12 +24,13 @@ export default function AppLayout() {
   const navItems = [
     { to: '/', icon: '⊞', label: t('nav.dashboard'), end: true, roles: ['admin'] },
     { to: '/tasks', icon: '📋', label: t('nav.tasks'), end: true, roles: ['admin','reception','translator','senior'] },
-    { to: '/tasks/new', icon: '➕', label: t('nav.newTask'), end: true, roles: ['admin','reception'] },
-    { to: '/validation-queue', icon: '🔍', label: t('nav.validationQueue'), roles: ['senior','admin','reception'] },
+    { to: '/tasks/new', icon: '➕', label: t('nav.newTask'), end: true, visible: canCreateTasks(user?.role) },
+    { to: '/clients', icon: '🧾', label: t('nav.clients', 'Clients'), end: true, visible: canManageClients(user?.role) },
+    { to: '/validation-queue', icon: '🔍', label: t('nav.validationQueue'), visible: canUseValidationQueue(user?.role) },
     { to: '/users', icon: '👥', label: t('nav.users'), roles: ['admin'] },
-    { to: '/caisse', icon: '💰', label: t('nav.caisse'), roles: ['admin'] },
-    { to: '/reports', icon: '📊', label: t('nav.reports'), roles: ['admin'] },
-    { to: '/settings', icon: '⚙', label: t('nav.settings'), roles: ['admin'] },
+    { to: '/caisse', icon: '💰', label: t('nav.caisse'), visible: canAccessCaisse(user?.role) },
+    { to: '/reports', icon: '📊', label: t('nav.reports'), visible: canAccessReports(user?.role) },
+    { to: '/settings', icon: '⚙', label: t('nav.settings'), visible: canAccessSettings(user?.role) },
   ];
 
   return (
@@ -34,7 +44,7 @@ export default function AppLayout() {
         <div className="sidebar-section">Menu</div>
         <nav className="sidebar-nav">
           {navItems
-            .filter(item => !item.roles || item.roles.includes(user?.role))
+            .filter(item => item.visible !== undefined ? item.visible : (!item.roles || item.roles.includes(user?.role)))
             .map(item => (
               <NavLink
                 key={item.to}
@@ -68,6 +78,7 @@ export default function AppLayout() {
 
       <div className="main-content">
         <Outlet />
+        <ExpenseQuickAction />
       </div>
     </div>
   );

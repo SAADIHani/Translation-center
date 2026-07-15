@@ -2,6 +2,10 @@ const Database = require('better-sqlite3');
 const path = require('path');
 const fs = require('fs');
 const bcrypt = require('bcryptjs');
+const { normalizeLanguage } = require('./taskHelpers');
+const {
+  DOCUMENT_TYPE_SEED_ROWS,
+} = require('./documentCatalog');
 const {
   DATA_DIR,
   DB_PATH,
@@ -106,6 +110,7 @@ async function initDb() {
       role TEXT NOT NULL CHECK(role IN ('admin','reception','translator','senior')),
       post_id INTEGER,
       preferred_language TEXT DEFAULT 'en',
+      theme_preference TEXT DEFAULT 'light' CHECK(theme_preference IN ('light','dark')),
       is_active INTEGER DEFAULT 1,
       created_at TEXT DEFAULT (datetime('now'))
     );
@@ -120,9 +125,13 @@ async function initDb() {
     CREATE TABLE IF NOT EXISTS tasks (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       client_name TEXT NOT NULL,
+      client_id INTEGER,
+      client_phone TEXT,
+      client_email TEXT,
       source_language TEXT NOT NULL,
       target_language TEXT NOT NULL,
       deadline TEXT NOT NULL,
+      brought_by TEXT,
       notes TEXT,
       total_price REAL DEFAULT 0,
       advance_amount REAL DEFAULT 0,
@@ -134,11 +143,43 @@ async function initDb() {
       created_by INTEGER,
       storage_path TEXT,
       cancel_reason TEXT,
+      completion_recipient_type TEXT CHECK(completion_recipient_type IN ('client','delivery_company')),
+      completion_recipient_name TEXT,
+      completion_delivery_company_id INTEGER,
+      completed_at TEXT,
       created_at TEXT DEFAULT (datetime('now')),
       updated_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY(client_id) REFERENCES clients(id),
       FOREIGN KEY(assigned_to) REFERENCES users(id),
       FOREIGN KEY(validated_by) REFERENCES users(id),
-      FOREIGN KEY(created_by) REFERENCES users(id)
+      FOREIGN KEY(created_by) REFERENCES users(id),
+      FOREIGN KEY(completion_delivery_company_id) REFERENCES delivery_companies(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS clients (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      full_name TEXT NOT NULL,
+      phone TEXT,
+      email TEXT,
+      master_document_path TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS task_translation_pairs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id INTEGER NOT NULL,
+      source_language TEXT NOT NULL,
+      target_language TEXT NOT NULL,
+      sort_order INTEGER DEFAULT 0,
+      FOREIGN KEY(task_id) REFERENCES tasks(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS delivery_companies (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
     );
 
     CREATE TABLE IF NOT EXISTS task_files (
@@ -147,9 +188,23 @@ async function initDb() {
       file_type TEXT NOT NULL CHECK(file_type IN ('original','translated')),
       file_name TEXT NOT NULL,
       file_path TEXT NOT NULL,
+      document_type_id INTEGER,
+      document_type_name TEXT,
+      document_type_category_key TEXT,
+      document_type_category_label TEXT,
       uploaded_by INTEGER,
       uploaded_at TEXT DEFAULT (datetime('now')),
       FOREIGN KEY(task_id) REFERENCES tasks(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS document_types (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      category_key TEXT NOT NULL,
+      category_label TEXT NOT NULL,
+      name TEXT NOT NULL,
+      sort_order INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
     );
 
     CREATE TABLE IF NOT EXISTS task_history (
@@ -242,6 +297,33 @@ async function initDb() {
     insertPost.run('Validation B', 'senior');
   }
 
+  const deliveryCompanyCount = db.prepare('SELECT COUNT(*) as c FROM delivery_companies').get();
+  if (deliveryCompanyCount.c === 0) {
+    const insertDeliveryCompany = db.prepare('INSERT INTO delivery_companies (name, created_at, updated_at) VALUES (?, ?, ?)');
+    const now = new Date().toISOString();
+    insertDeliveryCompany.run('YALIDINE', now, now);
+    insertDeliveryCompany.run('EMS', now, now);
+  }
+
+  const documentTypeCount = db.prepare('SELECT COUNT(*) as c FROM document_types').get();
+  if (documentTypeCount.c === 0) {
+    const insertDocumentType = db.prepare(`
+      INSERT INTO document_types (category_key, category_label, name, sort_order, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    const now = new Date().toISOString();
+    DOCUMENT_TYPE_SEED_ROWS.forEach((entry) => {
+      insertDocumentType.run(
+        entry.category_key,
+        entry.category_label,
+        entry.name,
+        entry.sort_order,
+        now,
+        now,
+      );
+    });
+  }
+
   // Seed default admin
   const adminCount = db.prepare("SELECT COUNT(*) as c FROM users WHERE role='admin'").get();
   if (adminCount.c === 0) {
@@ -261,16 +343,184 @@ function runMigrations(db) {
   const migrations = [
     "ALTER TABLE tasks ADD COLUMN cancel_reason TEXT",
     "ALTER TABLE tasks ADD COLUMN total_price REAL DEFAULT 0",
+    "ALTER TABLE tasks ADD COLUMN client_id INTEGER",
+    "ALTER TABLE tasks ADD COLUMN client_phone TEXT",
+    "ALTER TABLE tasks ADD COLUMN client_email TEXT",
+    "ALTER TABLE tasks ADD COLUMN brought_by TEXT",
+    "ALTER TABLE tasks ADD COLUMN completion_recipient_type TEXT",
+    "ALTER TABLE tasks ADD COLUMN completion_recipient_name TEXT",
+    "ALTER TABLE tasks ADD COLUMN completion_delivery_company_id INTEGER",
+    "ALTER TABLE tasks ADD COLUMN completed_at TEXT",
     "ALTER TABLE payments ADD COLUMN payment_type TEXT DEFAULT 'advance'",
     "ALTER TABLE payments ADD COLUMN note TEXT",
     "ALTER TABLE sessions ADD COLUMN expires_at TEXT",
     "ALTER TABLE sessions ADD COLUMN last_seen_at TEXT DEFAULT (datetime('now'))",
+    "ALTER TABLE users ADD COLUMN theme_preference TEXT DEFAULT 'light'",
+    "ALTER TABLE task_files ADD COLUMN document_type_id INTEGER",
+    "ALTER TABLE task_files ADD COLUMN document_type_name TEXT",
+    "ALTER TABLE task_files ADD COLUMN document_type_category_key TEXT",
+    "ALTER TABLE task_files ADD COLUMN document_type_category_label TEXT",
   ];
   for (const sql of migrations) {
     try { db.exec(sql); } catch (_) { /* column already exists — ignore */ }
   }
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS clients (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      full_name TEXT NOT NULL,
+      phone TEXT,
+      email TEXT,
+      master_document_path TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS task_translation_pairs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id INTEGER NOT NULL,
+      source_language TEXT NOT NULL,
+      target_language TEXT NOT NULL,
+      sort_order INTEGER DEFAULT 0,
+      FOREIGN KEY(task_id) REFERENCES tasks(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS delivery_companies (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS document_types (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      category_key TEXT NOT NULL,
+      category_label TEXT NOT NULL,
+      name TEXT NOT NULL,
+      sort_order INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+  `);
+
   try { db.exec("ALTER TABLE sessions RENAME COLUMN token TO token_hash"); } catch (_) {}
+
+  // Older installs created the tasks table before "completed" was allowed in
+  // the status CHECK constraint, and before the newer foreign keys existed.
+  // ALTER TABLE cannot update a CHECK constraint, so rebuild the table once.
+  try {
+    const taskTable = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'").get();
+    const taskSql = String(taskTable?.sql || '');
+    const cols = db.prepare("PRAGMA table_info(tasks)").all();
+    const names = new Set(cols.map((column) => column.name));
+    const needsRebuild = Boolean(taskSql) && (
+      !taskSql.includes("'completed'") ||
+      !taskSql.includes('FOREIGN KEY(client_id)') ||
+      !taskSql.includes('FOREIGN KEY(completion_delivery_company_id)')
+    );
+
+    if (needsRebuild) {
+      const taskCol = (name, fallback = 'NULL') => (names.has(name) ? name : fallback);
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS tasks_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          client_name TEXT NOT NULL,
+          client_id INTEGER,
+          client_phone TEXT,
+          client_email TEXT,
+          source_language TEXT NOT NULL,
+          target_language TEXT NOT NULL,
+          deadline TEXT NOT NULL,
+          brought_by TEXT,
+          notes TEXT,
+          total_price REAL DEFAULT 0,
+          advance_amount REAL DEFAULT 0,
+          advance_confirmed INTEGER DEFAULT 0,
+          status TEXT DEFAULT 'received'
+            CHECK(status IN ('received','advance_paid','assigned','in_progress','in_review','validating','validated','completed','returned','cancelled')),
+          assigned_to INTEGER,
+          validated_by INTEGER,
+          created_by INTEGER,
+          storage_path TEXT,
+          cancel_reason TEXT,
+          completion_recipient_type TEXT CHECK(completion_recipient_type IN ('client','delivery_company')),
+          completion_recipient_name TEXT,
+          completion_delivery_company_id INTEGER,
+          completed_at TEXT,
+          created_at TEXT DEFAULT (datetime('now')),
+          updated_at TEXT DEFAULT (datetime('now')),
+          FOREIGN KEY(client_id) REFERENCES clients(id),
+          FOREIGN KEY(assigned_to) REFERENCES users(id),
+          FOREIGN KEY(validated_by) REFERENCES users(id),
+          FOREIGN KEY(created_by) REFERENCES users(id),
+          FOREIGN KEY(completion_delivery_company_id) REFERENCES delivery_companies(id)
+        );
+      `);
+
+      db.exec(`
+        INSERT INTO tasks_new (
+          id,
+          client_name,
+          client_id,
+          client_phone,
+          client_email,
+          source_language,
+          target_language,
+          deadline,
+          brought_by,
+          notes,
+          total_price,
+          advance_amount,
+          advance_confirmed,
+          status,
+          assigned_to,
+          validated_by,
+          created_by,
+          storage_path,
+          cancel_reason,
+          completion_recipient_type,
+          completion_recipient_name,
+          completion_delivery_company_id,
+          completed_at,
+          created_at,
+          updated_at
+        )
+        SELECT
+          ${taskCol('id')},
+          ${taskCol('client_name', "''")},
+          ${taskCol('client_id')},
+          ${taskCol('client_phone')},
+          ${taskCol('client_email')},
+          ${taskCol('source_language', "''")},
+          ${taskCol('target_language', "''")},
+          ${taskCol('deadline', "datetime('now')")},
+          ${taskCol('brought_by', "''")},
+          ${taskCol('notes')},
+          ${taskCol('total_price', '0')},
+          ${taskCol('advance_amount', '0')},
+          ${taskCol('advance_confirmed', '0')},
+          ${taskCol('status', "'received'")},
+          ${taskCol('assigned_to')},
+          ${taskCol('validated_by')},
+          ${taskCol('created_by')},
+          ${taskCol('storage_path')},
+          ${taskCol('cancel_reason')},
+          ${taskCol('completion_recipient_type')},
+          ${taskCol('completion_recipient_name')},
+          ${taskCol('completion_delivery_company_id')},
+          ${taskCol('completed_at')},
+          ${taskCol('created_at', "datetime('now')")},
+          ${taskCol('updated_at', "datetime('now')")}
+        FROM tasks;
+      `);
+
+      db.exec('DROP TABLE tasks');
+      db.exec('ALTER TABLE tasks_new RENAME TO tasks');
+    }
+  } catch (error) {
+    console.error('[db] tasks rebuild failed:', error);
+  }
 
   // If the sessions table is still in an old shape, rebuild it safely.
   try {
@@ -309,6 +559,108 @@ function runMigrations(db) {
       db.exec('ALTER TABLE sessions_new RENAME TO sessions');
     }
   } catch (_) {}
+
+  try {
+    const now = new Date().toISOString();
+    const tasksWithoutPairs = db.prepare(`
+      SELECT id, source_language, target_language
+      FROM tasks
+      WHERE id NOT IN (SELECT DISTINCT task_id FROM task_translation_pairs)
+    `).all();
+
+    const insertPair = db.prepare(`
+      INSERT INTO task_translation_pairs (task_id, source_language, target_language, sort_order)
+      VALUES (?, ?, ?, 0)
+    `);
+
+    tasksWithoutPairs.forEach((task) => {
+      const sourceLanguage = normalizeLanguage(task.source_language) || task.source_language;
+      const targetLanguage = normalizeLanguage(task.target_language) || task.target_language;
+      if (sourceLanguage && targetLanguage && sourceLanguage !== targetLanguage) {
+        insertPair.run(task.id, sourceLanguage, targetLanguage);
+      }
+    });
+
+    const tasksWithoutClients = db.prepare(`
+      SELECT id, client_name, client_phone, client_email, created_at
+      FROM tasks
+      WHERE client_id IS NULL AND trim(COALESCE(client_name, '')) <> ''
+      ORDER BY created_at ASC, id ASC
+    `).all();
+
+    const findClientByName = db.prepare('SELECT * FROM clients WHERE lower(full_name)=lower(?) LIMIT 1');
+    const insertClient = db.prepare(`
+      INSERT INTO clients (full_name, phone, email, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    const updateTaskClient = db.prepare(`
+      UPDATE tasks
+      SET client_id=?, client_phone=COALESCE(NULLIF(client_phone, ''), ?), client_email=COALESCE(NULLIF(client_email, ''), ?)
+      WHERE id=?
+    `);
+
+    tasksWithoutClients.forEach((task) => {
+      let client = findClientByName.get(task.client_name);
+      if (!client) {
+        const result = insertClient.run(
+          task.client_name,
+          task.client_phone || null,
+          task.client_email || null,
+          task.created_at || now,
+          task.created_at || now,
+        );
+        client = db.prepare('SELECT * FROM clients WHERE id=?').get(result.lastInsertRowid);
+      }
+      if (client) {
+        updateTaskClient.run(client.id, client.phone || null, client.email || null, task.id);
+      }
+    });
+  } catch (error) {
+    console.error('[db] post-migration backfill failed:', error);
+  }
+
+  try {
+    db.prepare(`
+      UPDATE tasks
+      SET storage_path = REPLACE(storage_path, '\\', '/')
+      WHERE storage_path IS NOT NULL AND instr(storage_path, '\\') > 0
+    `).run();
+    db.prepare(`
+      UPDATE task_files
+      SET file_path = REPLACE(file_path, '\\', '/')
+      WHERE file_path IS NOT NULL AND instr(file_path, '\\') > 0
+    `).run();
+    db.prepare(`
+      UPDATE clients
+      SET master_document_path = REPLACE(master_document_path, '\\', '/')
+      WHERE master_document_path IS NOT NULL AND instr(master_document_path, '\\') > 0
+    `).run();
+  } catch (error) {
+    console.error('[db] storage path normalization failed:', error);
+  }
+
+  try {
+    const documentTypeCount = db.prepare('SELECT COUNT(*) as c FROM document_types').get();
+    if ((documentTypeCount?.c || 0) === 0) {
+      const insertDocumentType = db.prepare(`
+        INSERT INTO document_types (category_key, category_label, name, sort_order, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      const now = new Date().toISOString();
+      DOCUMENT_TYPE_SEED_ROWS.forEach((entry) => {
+        insertDocumentType.run(
+          entry.category_key,
+          entry.category_label,
+          entry.name,
+          entry.sort_order,
+          now,
+          now,
+        );
+      });
+    }
+  } catch (error) {
+    console.error('[db] document type seed failed:', error);
+  }
 }
 
 module.exports = { initDb, getDb };

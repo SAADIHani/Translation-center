@@ -1,10 +1,28 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
+import DocumentEntriesField from '../components/DocumentEntriesField';
 import StatusBadge from '../components/StatusBadge';
+import {
+  SUPPORTED_LANGUAGES,
+  createEmptyTranslationPair,
+  summarizeTranslationPairs,
+} from '../utils/translationPairs';
+import {
+  buildDocumentTypeGroups,
+  createEmptyDocumentEntry,
+  getFilledDocumentEntries,
+  hasPartialDocumentEntry,
+} from '../utils/documentTypes';
+import {
+  formatDeadlineForDateInput,
+  formatDeadlineForDisplay,
+  formatDeadlineForStorage,
+  getTodayDateInputValue,
+} from '../utils/deadlines';
 
 export default function TaskDetailPage() {
   const { id } = useParams();
@@ -24,7 +42,16 @@ export default function TaskDetailPage() {
   const [extraPaymentNote, setExtraPaymentNote] = useState('');
   const [showEditModal, setShowEditModal] = useState(false);
   const [editForm, setEditForm] = useState({
-    client_name: '', source_language: '', target_language: '', deadline: '', notes: '', total_price: '', advance_amount: '',
+    client_id: '',
+    client_name: '',
+    client_phone: '',
+    client_email: '',
+    brought_by: '',
+    deadline: '',
+    notes: '',
+    total_price: '',
+    advance_amount: '',
+    translation_pairs: [createEmptyTranslationPair()],
   });
   const [feedbackText, setFeedbackText] = useState('');
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
@@ -32,6 +59,19 @@ export default function TaskDetailPage() {
   const [showCompleteModal, setShowCompleteModal] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
+  const [deliveryCompanies, setDeliveryCompanies] = useState([]);
+  const [completionForm, setCompletionForm] = useState({
+    recipient_type: 'client',
+    recipient_name: '',
+    delivery_company_id: '',
+  });
+  const [documentCatalog, setDocumentCatalog] = useState({ categories: [], items: [] });
+  const [originalDocumentEntries, setOriginalDocumentEntries] = useState([createEmptyDocumentEntry()]);
+  const minDeadlineDate = getTodayDateInputValue();
+  const documentTypesByCategory = useMemo(
+    () => buildDocumentTypeGroups(documentCatalog),
+    [documentCatalog],
+  );
 
   const fetchTask = useCallback(() => {
     api.getTask(id)
@@ -46,6 +86,8 @@ export default function TaskDetailPage() {
     api.getUsers().then(users => {
       setTranslators(users.filter(u => u.role === 'translator' && u.is_active));
     }).catch(() => {});
+    api.getDeliveryCompanies().then(setDeliveryCompanies).catch(() => {});
+    api.getDocumentTypes().then(setDocumentCatalog).catch(() => {});
   }, [fetchTask]);
 
   // Refresh on socket events for this specific task
@@ -55,6 +97,15 @@ export default function TaskDetailPage() {
     const unsubs = events.map(ev => subscribe(ev, handler));
     return () => unsubs.forEach(fn => fn());
   }, [id, fetchTask, subscribe]);
+
+  useEffect(() => {
+    if (!task) return;
+    setCompletionForm({
+      recipient_type: 'client',
+      recipient_name: task.client_name || '',
+      delivery_company_id: '',
+    });
+  }, [task]);
 
   async function doAction(fn, successMsg) {
     setActionLoading(true);
@@ -108,7 +159,15 @@ export default function TaskDetailPage() {
   }
 
   function handleComplete() {
-    doAction(() => api.completeTask(id), t('tasks.taskCompletedFinal'));
+    if (completionForm.recipient_type === 'client' && !completionForm.recipient_name.trim()) {
+      addToast(t('tasks.recipientNameRequired', 'Collector name is required'), 'error');
+      return;
+    }
+    if (completionForm.recipient_type === 'delivery_company' && !completionForm.delivery_company_id) {
+      addToast(t('tasks.deliveryCompanyRequired', 'Select a delivery company'), 'error');
+      return;
+    }
+    doAction(() => api.completeTask(id, completionForm), t('tasks.taskCompletedFinal'));
     setShowCompleteModal(false);
   }
 
@@ -127,15 +186,18 @@ export default function TaskDetailPage() {
   }
 
   function openEditModal() {
-    const deadlineValue = task.deadline ? new Date(new Date(task.deadline).getTime() - new Date(task.deadline).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
+    const deadlineValue = formatDeadlineForDateInput(task.deadline);
     setEditForm({
       client_name: task.client_name || '',
-      source_language: task.source_language || '',
-      target_language: task.target_language || '',
+      client_id: task.client_id || '',
+      client_phone: task.client_phone || task.client_directory_phone || '',
+      client_email: task.client_email || task.client_directory_email || '',
+      brought_by: task.brought_by || '',
       deadline: deadlineValue,
       notes: task.notes || '',
       total_price: task.total_price || '',
       advance_amount: task.advance_amount || '',
+      translation_pairs: task.translation_pairs?.length ? task.translation_pairs : [createEmptyTranslationPair()],
     });
     setShowEditModal(true);
   }
@@ -144,8 +206,33 @@ export default function TaskDetailPage() {
     setEditForm(f => ({ ...f, [key]: value }));
   }
 
+  function setEditPair(index, key, value) {
+    setEditForm((current) => ({
+      ...current,
+      translation_pairs: current.translation_pairs.map((pair, pairIndex) => (
+        pairIndex === index ? { ...pair, [key]: value } : pair
+      )),
+    }));
+  }
+
+  function addEditPair() {
+    setEditForm((current) => ({
+      ...current,
+      translation_pairs: [...current.translation_pairs, createEmptyTranslationPair()],
+    }));
+  }
+
+  function removeEditPair(index) {
+    setEditForm((current) => ({
+      ...current,
+      translation_pairs: current.translation_pairs.length === 1
+        ? [createEmptyTranslationPair()]
+        : current.translation_pairs.filter((_, pairIndex) => pairIndex !== index),
+    }));
+  }
+
   function handleSaveEdit() {
-    if (!editForm.client_name.trim() || !editForm.source_language || !editForm.target_language || !editForm.deadline) {
+    if (!editForm.client_name.trim() || !editForm.client_phone?.trim() || !editForm.client_email?.trim() || !editForm.deadline) {
       addToast(t('validation.required'), 'error');
       return;
     }
@@ -153,7 +240,17 @@ export default function TaskDetailPage() {
       addToast(t('tasks.totalPriceRequired'), 'error');
       return;
     }
-    doAction(() => api.updateTask(id, editForm), t('tasks.taskUpdated'));
+    const hasInvalidPair = editForm.translation_pairs?.some((pair) => (
+      !pair.source_language || !pair.target_language || pair.source_language === pair.target_language
+    ));
+    if (hasInvalidPair) {
+      addToast(t('tasks.translationPairsInvalid', 'Every translation pair must use two different supported languages'), 'error');
+      return;
+    }
+    doAction(() => api.updateTask(id, {
+      ...editForm,
+      deadline: formatDeadlineForStorage(editForm.deadline),
+    }), t('tasks.taskUpdated'));
     setShowEditModal(false);
   }
 
@@ -188,8 +285,57 @@ export default function TaskDetailPage() {
     return [];
   })();
 
-  const originalFile = task.files?.find(f => f.file_type === 'original');
+  const originalFiles = task.files?.filter(f => f.file_type === 'original') || [];
   const translatedFile = task.files?.find(f => f.file_type === 'translated');
+
+  function updateOriginalDocumentEntry(index, patch) {
+    setOriginalDocumentEntries((current) => current.map((entry, entryIndex) => (
+      entryIndex === index ? { ...entry, ...patch } : entry
+    )));
+  }
+
+  function addOriginalDocumentEntry() {
+    setOriginalDocumentEntries((current) => [...current, createEmptyDocumentEntry()]);
+  }
+
+  function removeOriginalDocumentEntry(index) {
+    setOriginalDocumentEntries((current) => (
+      current.length === 1
+        ? [createEmptyDocumentEntry()]
+        : current.filter((_, entryIndex) => entryIndex !== index)
+    ));
+  }
+
+  async function handleUploadOriginals() {
+    const filledEntries = getFilledDocumentEntries(originalDocumentEntries);
+    if (filledEntries.length === 0) {
+      addToast(t('tasks.documentEntriesRequired', 'Add at least one document'), 'error');
+      return;
+    }
+    if (originalDocumentEntries.some((entry) => hasPartialDocumentEntry(entry))) {
+      addToast(t('tasks.documentEntriesIncomplete', 'Each document row needs a type, a document name, and a file'), 'error');
+      return;
+    }
+
+    setActionLoading(true);
+    try {
+      const payload = new FormData();
+      payload.append('document_entries', JSON.stringify(
+        filledEntries.map((entry) => ({
+          document_type_id: Number(entry.document_type_id),
+        })),
+      ));
+      filledEntries.forEach((entry) => payload.append('files', entry.file));
+      await api.uploadOriginals(id, payload);
+      addToast(t('tasks.originalsUploaded', 'Original documents uploaded'), 'success');
+      setOriginalDocumentEntries([createEmptyDocumentEntry()]);
+      fetchTask();
+    } catch (error) {
+      addToast(error.message, 'error');
+    } finally {
+      setActionLoading(false);
+    }
+  }
 
   return (
     <>
@@ -223,21 +369,27 @@ export default function TaskDetailPage() {
               <div className="card-title">{t('tasks.taskInfo')}</div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 24px' }}>
                 <InfoRow label={t('tasks.client')} value={task.client_name} />
-                <InfoRow label={t('tasks.languages')} value={`${task.source_language} → ${task.target_language}`} />
-                <InfoRow label={t('tasks.deadline')} value={new Date(task.deadline).toLocaleString()} />
+                <InfoRow label={t('tasks.languages')} value={summarizeTranslationPairs(task)} />
+                <InfoRow label={t('clients.phone', 'Phone Number')} value={task.client_phone || task.client_directory_phone || '—'} />
+                <InfoRow label={t('clients.email', 'Email')} value={task.client_email || task.client_directory_email || '—'} />
+                <InfoRow label={t('tasks.deadline')} value={formatDeadlineForDisplay(task.deadline)} />
+                <InfoRow label={t('tasks.broughtBy', 'Person Who Brought the Documents')} value={task.brought_by || '—'} />
                 {isAdminOrReception && <InfoRow label={t('tasks.createdBy')} value={task.created_by_name || '—'} />}
                 {!isTranslator && <InfoRow label={t('tasks.assignedTo')} value={task.assigned_to_name || '—'} />}
                 {(isAdminOrReception || isSenior) && <InfoRow label={t('tasks.validatedBy')} value={task.validated_by_name || '—'} />}
-                {isAdminOrReception && (
-                  <InfoRow label={t('tasks.advance')} value={
-                    task.advance_confirmed
-                      ? <span style={{ color: 'var(--green)', fontWeight: 600 }}>✓ {task.advance_amount?.toLocaleString()} {currency}</span>
-                      : <span style={{ color: 'var(--yellow)' }}>{task.advance_amount?.toLocaleString()} {currency} {t('tasks.pending')}</span>
-                  } />
-                )}
                 {isAdminOrReception && <InfoRow label={t('tasks.totalPrice')} value={`${(task.total_price || 0).toLocaleString()} ${currency}`} />}
                 {isAdminOrReception && <InfoRow label={t('tasks.paidTotal')} value={`${(task.credited_paid || task.payments_total || 0).toLocaleString()} ${currency}`} />}
                 {isAdminOrReception && <InfoRow label={t('tasks.remaining')} value={<span style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)', fontWeight: 600 }}>{(task.remaining_amount || 0).toLocaleString()} {currency}</span>} />}
+                {task.status === 'completed' && (
+                  <InfoRow
+                    label={t('tasks.collectedBy', 'Collected By')}
+                    value={
+                      task.completion_recipient_type === 'delivery_company'
+                        ? task.delivery_company_name || '—'
+                        : task.completion_recipient_name || '—'
+                    }
+                  />
+                )}
               </div>
               {task.notes && (
                 <div style={{ marginTop: 16, padding: '10px 14px', background: 'var(--bg-3)', borderRadius: 8 }}>
@@ -266,6 +418,16 @@ export default function TaskDetailPage() {
                         }}>
                           {file.file_type === 'original' ? t('tasks.original') : t('tasks.translated')}
                         </span>
+                        {file.file_type === 'original' && file.document_type_category_label ? (
+                          <span className="editor-doc-tag" style={{ marginLeft: 8 }}>
+                            {file.document_type_category_label}
+                          </span>
+                        ) : null}
+                        {file.file_type === 'original' && file.document_type_name ? (
+                          <span className="editor-doc-tag" style={{ marginLeft: 8 }}>
+                            {file.document_type_name}
+                          </span>
+                        ) : null}
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--text-3)' }}>
                         {new Date(file.uploaded_at).toLocaleDateString()}
@@ -277,10 +439,37 @@ export default function TaskDetailPage() {
                 <p style={{ color: 'var(--text-3)', fontSize: 13 }}>{t('tasks.noFiles')}</p>
               )}
 
+              {(isAdminOrReception || isSenior) && (
+                <div style={{ marginTop: 16 }}>
+                  <DocumentEntriesField
+                    title={t('tasks.uploadMoreOriginals', 'Upload More Originals')}
+                    subtitle={t('tasks.uploadMoreOriginalsSubtitle', 'Keep each original linked to its exact type and document name')}
+                    entries={originalDocumentEntries}
+                    categories={documentCatalog.categories}
+                    itemsByCategory={documentTypesByCategory}
+                    onAddEntry={addOriginalDocumentEntry}
+                    onRemoveEntry={removeOriginalDocumentEntry}
+                    onChangeEntry={updateOriginalDocumentEntry}
+                    disabled={actionLoading}
+                    addLabel={t('tasks.addDocumentRow', 'Add another document')}
+                    embedded
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
+                    <button
+                      className="btn btn-primary"
+                      onClick={handleUploadOriginals}
+                      disabled={actionLoading}
+                    >
+                      {actionLoading ? t('common.saving') : t('tasks.uploadMoreOriginals', 'Upload More Originals')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Open Editor button */}
               {/* Admin/Reception: always shown when original file exists (any status) */}
               {/* Translator/Senior: only shown on working statuses */}
-              {originalFile && (
+              {originalFiles.length > 0 && (
                 (isAdminOrReception) ||
                 ((isTranslator || isSenior) && ['assigned', 'in_progress', 'validating'].includes(task.status))
               ) && (
@@ -302,7 +491,7 @@ export default function TaskDetailPage() {
                   {task.payments.map(payment => (
                     <div key={payment.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '10px 12px', background: 'var(--bg-3)', borderRadius: 8 }}>
                       <div>
-                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-1)' }}>{payment.payment_type === 'advance' ? t('tasks.advancePayment') : t('tasks.additionalPayment')}</div>
+                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-1)' }}>{payment.payment_type === 'advance' ? t('tasks.initialPayment', 'Initial Payment') : t('tasks.additionalPayment')}</div>
                         <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{payment.note || '—'}</div>
                       </div>
                       <div style={{ textAlign: 'right' }}>
@@ -380,11 +569,11 @@ export default function TaskDetailPage() {
 
                 {task.status === 'received' && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <label className="form-label">{t('tasks.advanceAmount')}</label>
+                    <label className="form-label">{t('tasks.initialPayment', 'Initial Payment')}</label>
                   <input
                     className="input"
                     type="number"
-                    placeholder={t('tasks.advanceAmount')}
+                    placeholder={t('tasks.totalPaid')}
                     value={confirmAmount}
                     onChange={e => setConfirmAmount(e.target.value)}
                   />
@@ -578,37 +767,63 @@ export default function TaskDetailPage() {
               <button className="modal-close" onClick={() => setShowEditModal(false)}>✕</button>
             </div>
             <div className="modal-body" style={{ display: 'grid', gap: 14 }}>
-              <div>
-                <label className="form-label">{t('tasks.clientName')} *</label>
-                <input className="input" value={editForm.client_name} onChange={e => setEditField('client_name', e.target.value)} />
+              <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr', gap: 12 }}>
+                <div>
+                  <label className="form-label">{t('tasks.clientName')} *</label>
+                  <input className="input" value={editForm.client_name} onChange={e => setEditField('client_name', e.target.value)} />
+                </div>
+                <div>
+                  <label className="form-label">{t('clients.phone', 'Phone Number')} *</label>
+                  <input className="input" value={editForm.client_phone} onChange={e => setEditField('client_phone', e.target.value)} placeholder={t('clients.phonePlaceholder', 'Enter the client phone number')} />
+                </div>
+                <div>
+                  <label className="form-label">{t('clients.email', 'Email')} *</label>
+                  <input className="input" type="email" value={editForm.client_email} onChange={e => setEditField('client_email', e.target.value)} placeholder={t('clients.emailPlaceholder', 'Enter the client email address')} />
+                </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                <div>
-                  <label className="form-label">{t('tasks.sourceLanguage')} *</label>
-                  <input className="input" value={editForm.source_language} onChange={e => setEditField('source_language', e.target.value)} />
+              <div>
+                <label className="form-label">{t('tasks.broughtBy', 'Person Who Brought the Documents')} *</label>
+                <input className="input" value={editForm.brought_by} onChange={e => setEditField('brought_by', e.target.value)} placeholder={t('tasks.broughtByPlaceholder', 'Name of the person who dropped off the documents')} />
+              </div>
+              <div style={{ display: 'grid', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <label className="form-label">{t('tasks.translationPairs', 'Translation Pairs')}</label>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={addEditPair}>
+                    + {t('tasks.addPair', 'Add Pair')}
+                  </button>
                 </div>
-                <div>
-                  <label className="form-label">{t('tasks.targetLanguage')} *</label>
-                  <input className="input" value={editForm.target_language} onChange={e => setEditField('target_language', e.target.value)} />
-                </div>
+                {editForm.translation_pairs.map((pair, index) => (
+                  <div key={`${index}-${pair.source_language}-${pair.target_language}`} className="translation-pair-row">
+                    <select className="input" value={pair.source_language} onChange={e => setEditPair(index, 'source_language', e.target.value)}>
+                      <option value="">{t('tasks.selectLanguage')}</option>
+                      {SUPPORTED_LANGUAGES.map((language) => <option key={language} value={language}>{language}</option>)}
+                    </select>
+                    <div className="translation-pair-arrow">→</div>
+                    <select className="input" value={pair.target_language} onChange={e => setEditPair(index, 'target_language', e.target.value)}>
+                      <option value="">{t('tasks.selectLanguage')}</option>
+                      {SUPPORTED_LANGUAGES.map((language) => <option key={language} value={language}>{language}</option>)}
+                    </select>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeEditPair(index)} disabled={editForm.translation_pairs.length === 1}>✕</button>
+                  </div>
+                ))}
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
-                <div>
-                  <label className="form-label">{t('tasks.deadline')} *</label>
+                  <div>
+                    <label className="form-label">{t('tasks.deadline')} *</label>
                   <div className="datetime-field">
                     <span className="datetime-field-icon" aria-hidden="true">🗓</span>
-                    <input className="input datetime-input" type="datetime-local" value={editForm.deadline} onChange={e => setEditField('deadline', e.target.value)} />
+                    <input className="input datetime-input" type="date" min={minDeadlineDate} value={editForm.deadline} onChange={e => setEditField('deadline', e.target.value)} />
+                  </div>
+                  </div>
+                  <div>
+                    <label className="form-label">{t('tasks.totalPrice')} ({currency}) *</label>
+                    <input className="input" type="number" min="0" value={editForm.total_price} onChange={e => setEditField('total_price', e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="form-label">{t('tasks.totalPaid')} ({currency})</label>
+                    <input className="input" type="number" min="0" value={editForm.advance_amount} onChange={e => setEditField('advance_amount', e.target.value)} />
                   </div>
                 </div>
-                <div>
-                  <label className="form-label">{t('tasks.totalPrice')} ({currency}) *</label>
-                  <input className="input" type="number" min="0" value={editForm.total_price} onChange={e => setEditField('total_price', e.target.value)} />
-                </div>
-                <div>
-                  <label className="form-label">{t('tasks.advanceAmount')} ({currency})</label>
-                  <input className="input" type="number" min="0" value={editForm.advance_amount} onChange={e => setEditField('advance_amount', e.target.value)} />
-                </div>
-              </div>
               <div>
                 <label className="form-label">{t('tasks.notes')}</label>
                 <textarea className="input" rows={4} value={editForm.notes} onChange={e => setEditField('notes', e.target.value)} style={{ resize: 'vertical' }} />
@@ -631,8 +846,52 @@ export default function TaskDetailPage() {
               <button className="modal-close" onClick={() => setShowCompleteModal(false)}>✕</button>
             </div>
             <div className="modal-body">
-              <div style={{ fontSize: 13, color: 'var(--text-2)' }}>
+              <div style={{ fontSize: 13, color: 'var(--text-2)', marginBottom: 14 }}>
                 {t('tasks.completeTaskAutoPayment', { amount: (task.remaining_amount || 0).toLocaleString() })}
+              </div>
+              <div style={{ display: 'grid', gap: 12 }}>
+                <label className="form-label">{t('tasks.recipientType', 'Who collected the translated documents?')}</label>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className={`btn ${completionForm.recipient_type === 'client' ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => setCompletionForm((current) => ({ ...current, recipient_type: 'client', delivery_company_id: '' }))}
+                  >
+                    {t('tasks.recipientClient', 'Client')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${completionForm.recipient_type === 'delivery_company' ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => setCompletionForm((current) => ({ ...current, recipient_type: 'delivery_company', recipient_name: '' }))}
+                  >
+                    {t('tasks.recipientDeliveryCompany', 'Delivery Company')}
+                  </button>
+                </div>
+
+                {completionForm.recipient_type === 'client' ? (
+                  <div>
+                    <label className="form-label">{t('tasks.recipientName', 'Collector Name')}</label>
+                    <input
+                      className="input"
+                      value={completionForm.recipient_name}
+                      onChange={(event) => setCompletionForm((current) => ({ ...current, recipient_name: event.target.value }))}
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="form-label">{t('tasks.deliveryCompany', 'Delivery Company')}</label>
+                    <select
+                      className="input"
+                      value={completionForm.delivery_company_id}
+                      onChange={(event) => setCompletionForm((current) => ({ ...current, delivery_company_id: event.target.value }))}
+                    >
+                      <option value="">{t('tasks.selectDeliveryCompany', 'Select a delivery company')}</option>
+                      {deliveryCompanies.map((company) => (
+                        <option key={company.id} value={company.id}>{company.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             </div>
             <div className="modal-footer">

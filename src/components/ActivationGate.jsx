@@ -1,6 +1,8 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
+import { api } from '../api';
+import { isClientInstallRuntime, loadRuntimeInfo } from '../utils/serverConfig';
 
 /**
  * Full-screen activation gate.
@@ -25,9 +27,21 @@ export default function ActivationGate({ children }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [serverManaged, setServerManaged] = useState(false);
 
   const load = useCallback(async () => {
     try {
+      await loadRuntimeInfo();
+      if (isClientInstallRuntime()) {
+        const a = await api.getActivationStatus();
+        setServerManaged(true);
+        setInfo(a);
+        if (a?.isActivated) { setStatus('ok'); return; }
+        if (a?.isTrialActive && !a?.clockRolledBack) { setStatus('ok'); return; }
+        setStatus('blocked');
+        return;
+      }
+
       // No Electron → can't enforce locally; this path belongs to remote
       // clients which reach the server over the LAN. Do not block them.
       if (!window.electronAPI?.getActivationInfo) {
@@ -49,6 +63,7 @@ export default function ActivationGate({ children }) {
   useEffect(() => { load(); }, [load]);
 
   const handleActivate = async () => {
+    if (serverManaged) return;
     setError('');
     const trimmed = key.trim().toUpperCase();
     if (!trimmed) {
@@ -113,15 +128,15 @@ export default function ActivationGate({ children }) {
           <div>
             <h2 style={styles.title}>{t('parameters.activationTitle')}</h2>
             <p style={styles.subtitle}>
-              {info?.clockRolledBack
-                ? t('parameters.trialExpired')
+              {serverManaged
+                ? t('parameters.activationServerManaged')
                 : t('parameters.trialExpired')}
             </p>
           </div>
         </div>
 
         <div style={styles.warning}>
-          {t('parameters.trialExpired')}
+          {serverManaged ? t('parameters.activationServerExpired') : t('parameters.trialExpired')}
         </div>
 
         <label style={styles.label}>{t('parameters.activationId')}</label>
@@ -138,28 +153,36 @@ export default function ActivationGate({ children }) {
         </div>
         <p style={styles.help}>{t('parameters.activationHint')}</p>
 
-        <label style={{ ...styles.label, marginTop: 16 }}>{t('parameters.activationKey')}</label>
-        <input
-          autoFocus
-          style={{ ...styles.input, fontFamily: 'monospace' }}
-          value={key}
-          onChange={(e) => setKey(e.target.value)}
-          placeholder={t('parameters.activationKeyPlaceholder')}
-          onKeyDown={(e) => { if (e.key === 'Enter') handleActivate(); }}
-          dir="ltr"
-        />
+        {!serverManaged && (
+          <>
+            <label style={{ ...styles.label, marginTop: 16 }}>{t('parameters.activationKey')}</label>
+            <input
+              autoFocus
+              style={{ ...styles.input, fontFamily: 'monospace' }}
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+              placeholder={t('parameters.activationKeyPlaceholder')}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleActivate(); }}
+              dir="ltr"
+            />
+          </>
+        )}
 
         {error && <div style={styles.error}>{error}</div>}
 
-        <div style={styles.actions}>
-          <button
-            style={styles.primary}
-            onClick={handleActivate}
-            disabled={busy || !key.trim()}
-          >
-            {busy ? t('common.loading') : t('parameters.activate')}
-          </button>
-        </div>
+        {serverManaged ? (
+          <p style={styles.help}>{t('parameters.activationClientHint')}</p>
+        ) : (
+          <div style={styles.actions}>
+            <button
+              style={styles.primary}
+              onClick={handleActivate}
+              disabled={busy || !key.trim()}
+            >
+              {busy ? t('common.loading') : t('parameters.activate')}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

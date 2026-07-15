@@ -45,6 +45,8 @@ async function request(method, path, body, isFormData = false) {
 }
 
 export const api = {
+  getActivationStatus: () => request('GET', '/activation-info'),
+
   // Auth
   login: (email, password) => request('POST', '/auth/login', { email, password }),
   logout: () => request('POST', '/auth/logout'),
@@ -58,6 +60,22 @@ export const api = {
   createUser: (data) => request('POST', '/users', data),
   updateUser: (id, data) => request('PUT', `/users/${id}`, data),
   setLanguage: (id, lang) => request('PUT', `/users/${id}/language`, { preferred_language: lang }),
+  setTheme: (id, theme) => request('PUT', `/users/${id}/theme`, { theme_preference: theme }),
+
+  // Clients
+  getClients: () => request('GET', '/clients'),
+  getClient: (id) => request('GET', `/clients/${id}`),
+  createClient: (data) => request('POST', '/clients', data),
+  updateClient: (id, data) => request('PUT', `/clients/${id}`, data),
+  deleteClient: (id) => request('DELETE', `/clients/${id}`),
+  uploadClientMasterDocument: (id, formData) => request('POST', `/clients/${id}/upload-master-document`, formData, true),
+  rebuildClientMasterDocument: (id) => request('POST', `/clients/${id}/rebuild-master-document`),
+
+  // Document catalog
+  getDocumentTypes: () => request('GET', '/document-types'),
+  createDocumentType: (data) => request('POST', '/document-types', data),
+  updateDocumentType: (id, data) => request('PUT', `/document-types/${id}`, data),
+  deleteDocumentType: (id) => request('DELETE', `/document-types/${id}`),
 
   // Posts
   getPosts: () => request('GET', '/posts'),
@@ -72,6 +90,7 @@ export const api = {
   getValidationQueue: () => request('GET', '/tasks/validation-queue'),
   createTask: (formData) => request('POST', '/tasks', formData, true),
   updateTask: (id, data) => request('PUT', `/tasks/${id}`, data),
+  uploadOriginals: (id, formData) => request('POST', `/tasks/${id}/upload-originals`, formData, true),
   confirmPayment: (id, amount, note) => request('PATCH', `/tasks/${id}/confirm-payment`, { amount, note }),
   addTaskPayment: (id, amount, note) => request('PATCH', `/tasks/${id}/add-payment`, { amount, note }),
   assignTask: (id, user_id) => request('PATCH', `/tasks/${id}/assign`, { user_id }),
@@ -80,7 +99,7 @@ export const api = {
   submitTask: (id) => request('PATCH', `/tasks/${id}/submit`),
   claimTask: (id) => request('PATCH', `/tasks/${id}/claim`),
   approveTask: (id) => request('PATCH', `/tasks/${id}/approve`),
-  completeTask: (id) => request('PATCH', `/tasks/${id}/complete`),
+  completeTask: (id, data) => request('PATCH', `/tasks/${id}/complete`, data),
   returnTask: (id, feedback) => request('PATCH', `/tasks/${id}/return`, { feedback }),
   cancelTask: (id, reason) => request('PATCH', `/tasks/${id}/cancel`, { reason }),
   uploadTranslation: (id, formData) => request('POST', `/tasks/${id}/upload-translation`, formData, true),
@@ -100,6 +119,12 @@ export const api = {
   addExpense: (data) => request('POST', '/caisse/expenses', data),
   updateExpense: (id, data) => request('PUT', `/caisse/expenses/${id}`, data),
   deleteExpense: (id) => request('DELETE', `/caisse/expenses/${id}`),
+
+  // Delivery companies
+  getDeliveryCompanies: () => request('GET', '/delivery-companies'),
+  createDeliveryCompany: (data) => request('POST', '/delivery-companies', data),
+  updateDeliveryCompany: (id, data) => request('PUT', `/delivery-companies/${id}`, data),
+  deleteDeliveryCompany: (id) => request('DELETE', `/delivery-companies/${id}`),
 
   // Reports
   getReportOverview: (from, to) => request('GET', `/reports/overview${from && to ? `?from=${from}&to=${to}` : ''}`),

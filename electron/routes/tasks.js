@@ -5,6 +5,19 @@ const fs = require('fs');
 const { getDb } = require('../db');
 const { requireAuth } = require('../middleware');
 const { DATA_DIR, STORAGE_DIR } = require('../paths');
+const {
+  attachTranslationPairs,
+  getDataAbsolutePath,
+  getTaskTranslationFileName,
+  joinRelativeStoragePath,
+  normalizeRelativeStoragePath,
+  parseTranslationPairs,
+  replaceTaskTranslationPairs,
+  sanitizeSegment,
+  summarizeTranslationPairs,
+  upsertClient,
+  writeWordFile,
+} = require('../taskHelpers');
 
 router.use(requireAuth);
 
@@ -31,6 +44,107 @@ function sanitize(str) {
   return str.toLowerCase().replace(/[^a-z0-9_\-]/g, '_').replace(/_+/g, '_').slice(0, 60);
 }
 
+function makeSafeFileName(originalName, takenNames = new Set()) {
+  const ext = path.extname(originalName || '').toLowerCase() || '.docx';
+  const baseName = sanitize(path.basename(originalName || 'document', ext)) || 'document';
+  let fileName = `${baseName}${ext}`;
+  let index = 1;
+  while (takenNames.has(fileName)) {
+    fileName = `${baseName}_${index}${ext}`;
+    index += 1;
+  }
+  takenNames.add(fileName);
+  return fileName;
+}
+
+function getUploadedOriginalFiles(req) {
+  if (!req.files) return [];
+  if (Array.isArray(req.files)) return req.files;
+  return [...(req.files.files || []), ...(req.files.file || [])];
+}
+
+function parseDocumentEntries(rawValue) {
+  if (!rawValue) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(rawValue);
+  } catch (_) {
+    throw new Error('Document entries payload is invalid');
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('Document entries payload is invalid');
+  }
+  return parsed.map((entry) => ({
+    document_type_id: entry?.document_type_id ? Number(entry.document_type_id) : null,
+  }));
+}
+
+function resolveDocumentEntries(db, rawValue, uploadedFileCount) {
+  const entries = parseDocumentEntries(rawValue);
+  if (entries.length === 0) {
+    return Array.from({ length: uploadedFileCount }, () => null);
+  }
+  if (entries.length !== uploadedFileCount) {
+    throw new Error('Each uploaded file must have a selected document');
+  }
+
+  const findDocumentType = db.prepare(`
+    SELECT id, category_key, category_label, name
+    FROM document_types
+    WHERE id = ?
+  `);
+
+  return entries.map((entry) => {
+    if (!Number.isInteger(entry.document_type_id) || entry.document_type_id <= 0) {
+      throw new Error('Each uploaded file must have a selected document');
+    }
+    const documentType = findDocumentType.get(entry.document_type_id);
+    if (!documentType) {
+      throw new Error('The selected document no longer exists. Refresh the page and try again.');
+    }
+    return documentType;
+  });
+}
+
+function insertOriginalTaskFile(db, {
+  taskId,
+  storagePath,
+  fileName,
+  uploadedBy,
+  uploadedAt,
+  documentType,
+}) {
+  db.prepare(`
+    INSERT INTO task_files (
+      task_id, file_type, file_name, file_path,
+      document_type_id, document_type_name, document_type_category_key, document_type_category_label,
+      uploaded_by, uploaded_at
+    )
+    VALUES (?,?,?,?,?,?,?,?,?,?)
+  `).run(
+    taskId,
+    'original',
+    fileName,
+    storagePath,
+    documentType?.id || null,
+    documentType?.name || null,
+    documentType?.category_key || null,
+    documentType?.category_label || null,
+    uploadedBy,
+    uploadedAt,
+  );
+}
+
+function isWordFile(fileName) {
+  return ['.doc', '.docx'].includes(path.extname(fileName || '').toLowerCase());
+}
+
+function replaceFileIfExists(absPath) {
+  if (fs.existsSync(absPath)) {
+    fs.unlinkSync(absPath);
+  }
+}
+
 function taskSelectSql(extraWhere = '') {
   return `
     SELECT t.*,
@@ -38,6 +152,10 @@ function taskSelectSql(extraWhere = '') {
       u2.name as validated_by_name,
       u3.name as created_by_name,
       p.name as assigned_post_name,
+      c.full_name as client_full_name,
+      c.phone as client_directory_phone,
+      c.email as client_directory_email,
+      dc.name as delivery_company_name,
       COALESCE(pay.total_paid, 0) as payments_total,
       CASE
         WHEN COALESCE(pay.total_paid, 0) > 0 THEN COALESCE(pay.total_paid, 0)
@@ -58,6 +176,8 @@ function taskSelectSql(extraWhere = '') {
     LEFT JOIN users u2 ON t.validated_by = u2.id
     LEFT JOIN users u3 ON t.created_by = u3.id
     LEFT JOIN posts p ON u1.post_id = p.id
+    LEFT JOIN clients c ON t.client_id = c.id
+    LEFT JOIN delivery_companies dc ON t.completion_delivery_company_id = dc.id
     LEFT JOIN (
       SELECT task_id, SUM(amount) as total_paid
       FROM payments
@@ -95,14 +215,15 @@ router.get('/', (req, res) => {
 
   if (status) { sql += ' AND t.status=?'; params.push(status); }
   sql += ' ORDER BY t.created_at DESC';
-  res.json(db.prepare(sql).all(...params));
+  const tasks = attachTranslationPairs(db, db.prepare(sql).all(...params));
+  res.json(tasks);
 });
 
 // GET /api/tasks/validation-queue — all in_review tasks (not locked to someone else)
 router.get('/validation-queue', (req, res) => {
   const db = getDb();
   const userId = req.user.id;
-  const tasks = db.prepare(`
+  const tasks = attachTranslationPairs(db, db.prepare(`
     SELECT t.*,
       u1.name as assigned_to_name,
       u3.name as created_by_name
@@ -112,17 +233,18 @@ router.get('/validation-queue', (req, res) => {
     WHERE t.status IN ('in_review','validating')
     AND (t.validated_by IS NULL OR t.validated_by = ?)
     ORDER BY t.created_at DESC
-  `).all(userId);
+  `).all(userId));
   res.json(tasks);
 });
 
 // GET /api/tasks/:id
 router.get('/:id', (req, res) => {
   const db = getDb();
-  const task = db.prepare(taskSelectSql(' AND t.id=?')).get(req.params.id);
-  if (!task) return res.status(404).json({ error: 'Not found' });
+  const rawTask = db.prepare(taskSelectSql(' AND t.id=?')).get(req.params.id);
+  if (!rawTask) return res.status(404).json({ error: 'Not found' });
+  const task = attachTranslationPairs(db, [rawTask])[0];
 
-  const files = db.prepare('SELECT * FROM task_files WHERE task_id=?').all(task.id);
+  const files = db.prepare('SELECT * FROM task_files WHERE task_id=? ORDER BY file_type ASC, uploaded_at ASC, id ASC').all(task.id);
   const payments = db.prepare(`
     SELECT p.*, u.name as confirmed_by_name
     FROM payments p
@@ -141,98 +263,234 @@ router.get('/:id', (req, res) => {
     WHERE f.task_id=? ORDER BY f.created_at DESC
   `).all(task.id);
 
-  res.json({ ...task, files, history, feedbacks, payments });
+  const client = task.client_id
+    ? db.prepare('SELECT * FROM clients WHERE id=?').get(task.client_id)
+    : null;
+
+  res.json({ ...task, client, files, history, feedbacks, payments });
 });
 
 // POST /api/tasks — create task with file upload
-router.post('/', upload.single('file'), (req, res) => {
-  const { client_name, source_language, target_language, deadline, notes, total_price, advance_amount } = req.body;
-  if (!client_name || !source_language || !target_language || !deadline || total_price === undefined || total_price === null || total_price === '') {
-    return res.status(400).json({ error: 'Missing required fields' });
+router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file', maxCount: 1 }]), (req, res) => {
+  try {
+    const {
+      client_id,
+      client_name,
+      client_phone,
+      client_email,
+      deadline,
+      brought_by,
+      notes,
+      total_price,
+      translation_pairs,
+    } = req.body || {};
+
+    if (!deadline || total_price === undefined || total_price === null || total_price === '') {
+      return res.status(400).json({ error: 'Missing required fields' });
+    }
+    if (parseFloat(total_price) <= 0) {
+      return res.status(400).json({ error: 'Total price is required' });
+    }
+
+    const db = getDb();
+    const translationPairs = parseTranslationPairs(translation_pairs);
+    const client = upsertClient(db, {
+      id: client_id || null,
+      full_name: client_name,
+      phone: client_phone,
+      email: client_email,
+    });
+    const now = new Date().toISOString();
+    const firstPair = translationPairs[0];
+
+    const result = db.prepare(`
+      INSERT INTO tasks (
+        client_name, client_id, client_phone, client_email,
+        source_language, target_language, deadline, brought_by, notes,
+        total_price, advance_amount, status, created_by, created_at, updated_at
+      )
+      VALUES (?,?,?,?,?,?,?,?,?,?,0,'received',?,?,?)
+    `).run(
+      client.full_name,
+      client.id,
+      client.phone,
+      client.email,
+      firstPair.source_language,
+      firstPair.target_language,
+      deadline,
+      brought_by || '',
+      notes || '',
+      parseFloat(total_price) || 0,
+      req.user.id,
+      now,
+      now,
+    );
+
+    const taskId = result.lastInsertRowid;
+    replaceTaskTranslationPairs(db, taskId, translationPairs);
+
+    const paddedId = String(taskId).padStart(4, '0');
+    const pairSegment = translationPairs.length === 1
+      ? `${sanitizeSegment(firstPair.source_language)}_${sanitizeSegment(firstPair.target_language)}`
+      : 'multi_pair';
+    const folderName = `${paddedId}_${sanitizeSegment(client.full_name)}_${pairSegment}`;
+    const clientFolder = path.join(STORAGE_DIR, sanitizeSegment(client.full_name));
+    const taskFolder = path.join(clientFolder, folderName);
+    const originalFolder = path.join(taskFolder, 'original');
+    const newFolder = path.join(taskFolder, 'new');
+
+    fs.mkdirSync(originalFolder, { recursive: true });
+    fs.mkdirSync(newFolder, { recursive: true });
+
+    const storagePath = joinRelativeStoragePath('storage', sanitizeSegment(client.full_name), folderName);
+    db.prepare('UPDATE tasks SET storage_path=? WHERE id=?').run(storagePath, taskId);
+
+    const uploadedFiles = getUploadedOriginalFiles(req);
+    if (uploadedFiles.length === 0) {
+      return res.status(400).json({ error: 'At least one original document is required' });
+    }
+    const documentEntries = resolveDocumentEntries(db, req.body?.document_entries, uploadedFiles.length);
+    const takenNames = new Set();
+    uploadedFiles.forEach((file, index) => {
+      const safeName = makeSafeFileName(file.originalname, takenNames);
+      const destPath = path.join(originalFolder, safeName);
+      fs.renameSync(file.path, destPath);
+
+      insertOriginalTaskFile(db, {
+        taskId,
+        storagePath: joinRelativeStoragePath(storagePath, 'original', safeName),
+        fileName: safeName,
+        uploadedBy: req.user.id,
+        uploadedAt: now,
+        documentType: documentEntries[index],
+      });
+    });
+
+    db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
+      .run(taskId, req.user.id, null, 'received', `Task created (${summarizeTranslationPairs(translationPairs)})`, now);
+
+    req.io.emit('task_created', { taskId, clientName: client.full_name });
+    res.json({ id: taskId });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
   }
-  if (parseFloat(total_price) <= 0) {
-    return res.status(400).json({ error: 'Total price is required' });
-  }
-
-  const db = getDb();
-  const now = new Date().toISOString();
-
-  // Insert task first to get ID
-  const result = db.prepare(`
-    INSERT INTO tasks (client_name, source_language, target_language, deadline, notes, total_price, advance_amount, status, created_by, created_at, updated_at)
-    VALUES (?,?,?,?,?,?,?, 'received',?,?,?)
-  `).run(client_name, source_language, target_language, deadline, notes || '', parseFloat(total_price) || 0, parseFloat(advance_amount) || 0, req.user.id, now, now);
-
-  const taskId = result.lastInsertRowid;
-  const paddedId = String(taskId).padStart(4, '0');
-  const folderName = `${paddedId}_${sanitize(client_name)}_${sanitize(source_language)}_${sanitize(target_language)}`;
-  const clientFolder = path.join(STORAGE_DIR, sanitize(client_name));
-  const taskFolder = path.join(clientFolder, folderName);
-  const originalFolder = path.join(taskFolder, 'original');
-  const newFolder = path.join(taskFolder, 'new');
-
-  fs.mkdirSync(originalFolder, { recursive: true });
-  fs.mkdirSync(newFolder, { recursive: true });
-
-  const storagePath = path.join('storage', sanitize(client_name), folderName);
-  db.prepare('UPDATE tasks SET storage_path=? WHERE id=?').run(storagePath, taskId);
-
-  // Move uploaded file
-  if (req.file) {
-    const ext = path.extname(req.file.originalname) || '.docx';
-    const safeName = sanitize(path.basename(req.file.originalname, ext)) + ext;
-    const destPath = path.join(originalFolder, safeName);
-    fs.renameSync(req.file.path, destPath);
-
-    db.prepare(`
-      INSERT INTO task_files (task_id, file_type, file_name, file_path, uploaded_by, uploaded_at)
-      VALUES (?,?,?,?,?,?)
-    `).run(taskId, 'original', safeName, path.join(storagePath, 'original', safeName), req.user.id, now);
-  }
-
-  db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
-    .run(taskId, req.user.id, null, 'received', 'Task created', now);
-
-  req.io.emit('task_created', { taskId, clientName: client_name });
-  res.json({ id: taskId });
 });
 
 // PUT /api/tasks/:id — edit task basic info
 router.put('/:id', (req, res) => {
-  const { client_name, source_language, target_language, deadline, notes, total_price, advance_amount } = req.body;
-  if (!client_name || !source_language || !target_language || !deadline || total_price === undefined || total_price === null || total_price === '') {
-    return res.status(400).json({ error: 'Missing required fields' });
+  try {
+    const {
+      client_id,
+      client_name,
+      client_phone,
+      client_email,
+      deadline,
+      brought_by,
+      notes,
+      total_price,
+      advance_amount,
+      translation_pairs,
+    } = req.body || {};
+    if (!deadline || total_price === undefined || total_price === null || total_price === '') {
+      return res.status(400).json({ error: 'Missing required fields' });
+    }
+    if (parseFloat(total_price) <= 0) {
+      return res.status(400).json({ error: 'Total price is required' });
+    }
+
+    const db = getDb();
+    const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
+    if (!task) return res.status(404).json({ error: 'Not found' });
+
+    const translationPairs = parseTranslationPairs(translation_pairs);
+    const client = upsertClient(db, {
+      id: client_id || task.client_id || null,
+      full_name: client_name,
+      phone: client_phone,
+      email: client_email,
+    });
+    const now = new Date().toISOString();
+    const firstPair = translationPairs[0];
+
+    db.prepare(`
+      UPDATE tasks
+      SET client_name=?, client_id=?, client_phone=?, client_email=?,
+          source_language=?, target_language=?, deadline=?, brought_by=?, notes=?,
+          total_price=?, advance_amount=?, updated_at=?
+      WHERE id=?
+    `).run(
+      client.full_name,
+      client.id,
+      client.phone,
+      client.email,
+      firstPair.source_language,
+      firstPair.target_language,
+      deadline,
+      brought_by || '',
+      notes || '',
+      parseFloat(total_price),
+      parseFloat(advance_amount) || 0,
+      now,
+      task.id,
+    );
+
+    replaceTaskTranslationPairs(db, task.id, translationPairs);
+
+    db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
+      .run(task.id, req.user.id, task.status, task.status, `Task details updated (${summarizeTranslationPairs(translationPairs)})`, now);
+
+    req.io.emit('task_updated', { taskId: task.id, status: task.status });
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
   }
-  if (parseFloat(total_price) <= 0) {
-    return res.status(400).json({ error: 'Total price is required' });
+});
+
+router.post('/:id/upload-originals', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file', maxCount: 1 }]), (req, res) => {
+  try {
+    const db = getDb();
+    const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
+    if (!task) return res.status(404).json({ error: 'Not found' });
+
+    const uploadedFiles = getUploadedOriginalFiles(req);
+    if (uploadedFiles.length === 0) {
+      return res.status(400).json({ error: 'No files uploaded' });
+    }
+
+    const documentEntries = resolveDocumentEntries(db, req.body?.document_entries, uploadedFiles.length);
+    const normalizedStoragePath = normalizeRelativeStoragePath(task.storage_path);
+    const originalFolder = getDataAbsolutePath(joinRelativeStoragePath(normalizedStoragePath, 'original'));
+    fs.mkdirSync(originalFolder, { recursive: true });
+
+    const takenNames = new Set(
+      db.prepare("SELECT file_name FROM task_files WHERE task_id=? AND file_type='original'").all(task.id).map((file) => file.file_name),
+    );
+    const now = new Date().toISOString();
+
+    uploadedFiles.forEach((file, index) => {
+      const safeName = makeSafeFileName(file.originalname, takenNames);
+      const destPath = path.join(originalFolder, safeName);
+      fs.renameSync(file.path, destPath);
+
+      insertOriginalTaskFile(db, {
+        taskId: task.id,
+        storagePath: joinRelativeStoragePath(normalizedStoragePath, 'original', safeName),
+        fileName: safeName,
+        uploadedBy: req.user.id,
+        uploadedAt: now,
+        documentType: documentEntries[index],
+      });
+    });
+
+    db.prepare('UPDATE tasks SET updated_at=? WHERE id=?').run(now, task.id);
+    db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
+      .run(task.id, req.user.id, task.status, task.status, `${uploadedFiles.length} original file(s) uploaded`, now);
+
+    req.io.emit('task_updated', { taskId: task.id, status: task.status });
+    res.json({ ok: true, count: uploadedFiles.length });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
   }
-
-  const db = getDb();
-  const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
-  if (!task) return res.status(404).json({ error: 'Not found' });
-
-  const now = new Date().toISOString();
-  db.prepare(`
-    UPDATE tasks
-    SET client_name=?, source_language=?, target_language=?, deadline=?, notes=?, total_price=?, advance_amount=?, updated_at=?
-    WHERE id=?
-  `).run(
-    client_name,
-    source_language,
-    target_language,
-    deadline,
-    notes || '',
-    parseFloat(total_price),
-    parseFloat(advance_amount) || 0,
-    now,
-    task.id,
-  );
-
-  db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
-    .run(task.id, req.user.id, task.status, task.status, 'Task details updated', now);
-
-  req.io.emit('task_updated', { taskId: task.id, status: task.status });
-  res.json({ ok: true });
 });
 
 // PATCH /api/tasks/:id/confirm-payment
@@ -382,27 +640,71 @@ router.patch('/:id/approve', (req, res) => {
 });
 
 // PATCH /api/tasks/:id/complete — admin/reception marks final completion after full payment
-router.patch('/:id/complete', (req, res) => {
-  const db = getDb();
-  const task = db.prepare(taskSelectSql(' AND t.id=?')).get(req.params.id);
-  if (!task) return res.status(404).json({ error: 'Not found' });
-  if (task.status !== 'validated') return res.status(400).json({ error: 'Task must be validated first' });
+router.patch('/:id/complete', async (req, res) => {
+  try {
+    const db = getDb();
+    const task = db.prepare(taskSelectSql(' AND t.id=?')).get(req.params.id);
+    if (!task) return res.status(404).json({ error: 'Not found' });
+    if (task.status !== 'validated') return res.status(400).json({ error: 'Task must be validated first' });
 
-  const now = new Date().toISOString();
-  if ((task.remaining_amount || 0) > 0) {
-    db.prepare('INSERT INTO payments (task_id, amount, payment_type, note, confirmed_by, confirmed_at) VALUES (?,?,?,?,?,?)')
-      .run(task.id, task.remaining_amount, 'other', 'Automatic final payment on completion', req.user.id, now);
+    const recipientType = String(req.body?.recipient_type || '').trim();
+    const recipientName = String(req.body?.recipient_name || '').trim();
+    const deliveryCompanyId = req.body?.delivery_company_id ? Number(req.body.delivery_company_id) : null;
+    const deliveryCompany = recipientType === 'delivery_company' && deliveryCompanyId
+      ? db.prepare('SELECT * FROM delivery_companies WHERE id=?').get(deliveryCompanyId)
+      : null;
 
+    if (!['client', 'delivery_company'].includes(recipientType)) {
+      return res.status(400).json({ error: 'Recipient type is required' });
+    }
+    if (recipientType === 'client' && !recipientName) {
+      return res.status(400).json({ error: 'Collector name is required' });
+    }
+    if (recipientType === 'delivery_company' && !deliveryCompany) {
+      return res.status(400).json({ error: 'Delivery company is required' });
+    }
+
+    const now = new Date().toISOString();
+    if ((task.remaining_amount || 0) > 0) {
+      db.prepare('INSERT INTO payments (task_id, amount, payment_type, note, confirmed_by, confirmed_at) VALUES (?,?,?,?,?,?)')
+        .run(task.id, task.remaining_amount, 'other', 'Automatic final payment on completion', req.user.id, now);
+
+      db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
+        .run(task.id, req.user.id, task.status, task.status, `Remaining payment recorded automatically: ${task.remaining_amount}`, now);
+    }
+
+    db.prepare(`
+      UPDATE tasks
+      SET status=?, updated_at=?, completed_at=?, completion_recipient_type=?,
+          completion_recipient_name=?, completion_delivery_company_id=?
+      WHERE id=?
+    `).run(
+      'completed',
+      now,
+      now,
+      recipientType,
+      recipientType === 'client' ? recipientName : null,
+      recipientType === 'delivery_company' ? deliveryCompanyId : null,
+      task.id,
+    );
     db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
-      .run(task.id, req.user.id, task.status, task.status, `Remaining payment recorded automatically: ${task.remaining_amount}`, now);
+      .run(
+        task.id,
+        req.user.id,
+        'validated',
+        'completed',
+        recipientType === 'client'
+          ? `Task completed and collected by ${recipientName}`
+          : `Task completed and handed to ${deliveryCompany.name}`,
+        now,
+      );
+
+    req.io.emit('task_updated', { taskId: task.id, status: 'completed' });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[tasks] complete failed:', error);
+    res.status(500).json({ error: error.message });
   }
-
-  db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('completed', now, task.id);
-  db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
-    .run(task.id, req.user.id, 'validated', 'completed', 'Task marked as completed after full payment', now);
-
-  req.io.emit('task_updated', { taskId: task.id, status: 'completed' });
-  res.json({ ok: true });
 });
 
 // PATCH /api/tasks/:id/return — senior returns with feedback
@@ -435,19 +737,27 @@ router.post('/:id/upload-translation', upload.single('file'), (req, res) => {
   if (!task || !req.file) return res.status(400).json({ error: 'Missing task or file' });
 
   const now = new Date().toISOString();
-  const newFolder = path.join(DATA_DIR, task.storage_path, 'new');
+  const normalizedStoragePath = normalizeRelativeStoragePath(task.storage_path);
+  const newFolder = getDataAbsolutePath(joinRelativeStoragePath(normalizedStoragePath, 'new'));
   fs.mkdirSync(newFolder, { recursive: true });
 
   const ext = path.extname(req.file.originalname) || '.docx';
-  const safeName = `translated${ext}`;
+  const safeName = getTaskTranslationFileName(task, ext);
   const destPath = path.join(newFolder, safeName);
+  replaceFileIfExists(destPath);
   fs.renameSync(req.file.path, destPath);
 
-  const filePath = path.join(task.storage_path, 'new', safeName);
+  const filePath = joinRelativeStoragePath(normalizedStoragePath, 'new', safeName);
 
   // update or insert translated file record
-  const existing = db.prepare("SELECT id FROM task_files WHERE task_id=? AND file_type='translated'").get(task.id);
+  const existing = db.prepare("SELECT * FROM task_files WHERE task_id=? AND file_type='translated'").get(task.id);
   if (existing) {
+    if (existing.file_path && existing.file_path !== filePath) {
+      const existingAbsPath = getDataAbsolutePath(existing.file_path);
+      if (existingAbsPath !== destPath && fs.existsSync(existingAbsPath)) {
+        try { fs.unlinkSync(existingAbsPath); } catch (_) {}
+      }
+    }
     db.prepare('UPDATE task_files SET file_name=?, file_path=?, uploaded_at=? WHERE id=?')
       .run(safeName, filePath, now, existing.id);
   } else {
@@ -459,36 +769,74 @@ router.post('/:id/upload-translation', upload.single('file'), (req, res) => {
 });
 
 // POST /api/tasks/:id/prepare-translation
-// Copies the original document into /new/ as translated.<ext> if missing.
-router.post('/:id/prepare-translation', (req, res) => {
+// Copies Word originals into /new/, or creates translated.docx for non-Word originals.
+router.post('/:id/prepare-translation', async (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Not found' });
 
-  const newFolder = path.join(DATA_DIR, task.storage_path, 'new');
+  const normalizedStoragePath = normalizeRelativeStoragePath(task.storage_path);
+  const newFolder = getDataAbsolutePath(joinRelativeStoragePath(normalizedStoragePath, 'new'));
   fs.mkdirSync(newFolder, { recursive: true });
 
-  // If a translated file already exists, just return its absolute path
+  // If a Word translated file already exists, just return it. Older builds may
+  // have created translated.pdf/txt/etc.; replace those with a Word work file.
   const existing = db.prepare("SELECT * FROM task_files WHERE task_id=? AND file_type='translated'").get(task.id);
-  if (existing) {
-    const absPath = path.join(DATA_DIR, existing.file_path);
-    return res.json({ ok: true, absPath, filePath: existing.file_path, fileName: existing.file_name });
-  }
 
   try {
-    const original = db.prepare("SELECT * FROM task_files WHERE task_id=? AND file_type='original'").get(task.id);
-    if (!original) return res.status(404).json({ error: 'No original file' });
+    const originalFiles = db.prepare(`
+      SELECT *
+      FROM task_files
+      WHERE task_id=? AND file_type='original'
+      ORDER BY uploaded_at ASC, id ASC
+    `).all(task.id);
+    if (originalFiles.length === 0) return res.status(404).json({ error: 'No original file' });
 
-    const ext = path.extname(original.file_name || '') || '.docx';
-    const safeName = `translated${ext}`;
+    const translationPairs = attachTranslationPairs(db, [task])[0]?.translation_pairs || [];
+    const original = originalFiles[0];
+    const canCopyOriginal = originalFiles.length === 1 && translationPairs.length <= 1 && isWordFile(original.file_name);
+    const ext = canCopyOriginal ? path.extname(original.file_name).toLowerCase() : '.docx';
+    const safeName = getTaskTranslationFileName(task, ext);
     const destPath = path.join(newFolder, safeName);
-    const originalAbsPath = path.join(DATA_DIR, original.file_path);
-    fs.copyFileSync(originalAbsPath, destPath);
-
+    const filePath = joinRelativeStoragePath(normalizedStoragePath, 'new', safeName);
     const now = new Date().toISOString();
-    const filePath = path.join(task.storage_path, 'new', safeName);
-    db.prepare('INSERT INTO task_files (task_id, file_type, file_name, file_path, uploaded_by, uploaded_at) VALUES (?,?,?,?,?,?)')
-      .run(task.id, 'translated', safeName, filePath, req.user.id, now);
+
+    if (existing && isWordFile(existing.file_name)) {
+      const existingAbsPath = getDataAbsolutePath(existing.file_path);
+      if (!fs.existsSync(existingAbsPath)) {
+        db.prepare('DELETE FROM task_files WHERE id=?').run(existing.id);
+      } else {
+        if (existing.file_path !== filePath) {
+          replaceFileIfExists(destPath);
+          fs.renameSync(existingAbsPath, destPath);
+          db.prepare('UPDATE task_files SET file_name=?, file_path=?, uploaded_at=? WHERE id=?')
+            .run(safeName, filePath, now, existing.id);
+        }
+        return res.json({ ok: true, absPath: destPath, filePath, fileName: safeName });
+      }
+    }
+
+    replaceFileIfExists(destPath);
+    if (canCopyOriginal) {
+      const originalAbsPath = getDataAbsolutePath(original.file_path);
+      fs.copyFileSync(originalAbsPath, destPath);
+    } else {
+      await writeWordFile(destPath);
+    }
+
+    if (existing) {
+      if (existing.file_path && existing.file_path !== filePath) {
+        const existingAbsPath = getDataAbsolutePath(existing.file_path);
+        if (existingAbsPath !== destPath && fs.existsSync(existingAbsPath)) {
+          try { fs.unlinkSync(existingAbsPath); } catch (_) {}
+        }
+      }
+      db.prepare('UPDATE task_files SET file_name=?, file_path=?, uploaded_at=? WHERE id=?')
+        .run(safeName, filePath, now, existing.id);
+    } else {
+      db.prepare('INSERT INTO task_files (task_id, file_type, file_name, file_path, uploaded_by, uploaded_at) VALUES (?,?,?,?,?,?)')
+        .run(task.id, 'translated', safeName, filePath, req.user.id, now);
+    }
 
     res.json({ ok: true, absPath: destPath, filePath, fileName: safeName });
   } catch (err) {
@@ -547,7 +895,7 @@ router.get('/:id/translation-abspath', (req, res) => {
   const file = db.prepare("SELECT * FROM task_files WHERE task_id=? AND file_type='translated'").get(task.id);
   if (!file) return res.status(404).json({ error: 'No translation file' });
 
-  const absPath = path.join(DATA_DIR, file.file_path);
+  const absPath = getDataAbsolutePath(file.file_path);
   res.json({ absPath, filePath: file.file_path, fileName: file.file_name });
 });
 
@@ -558,7 +906,7 @@ router.get('/:id/new-folder-abspath', (req, res) => {
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
   if (!task || !task.storage_path) return res.status(404).json({ error: 'Not found' });
 
-  const absFolderPath = path.join(DATA_DIR, task.storage_path, 'new');
+  const absFolderPath = getDataAbsolutePath(joinRelativeStoragePath(task.storage_path, 'new'));
   // Ensure the folder exists
   fs.mkdirSync(absFolderPath, { recursive: true });
   res.json({ absFolderPath });
@@ -574,7 +922,7 @@ router.get('/:id/original-abspath', (req, res) => {
   const file = db.prepare("SELECT * FROM task_files WHERE task_id=? AND file_type='original'").get(task.id);
   if (!file) return res.status(404).json({ error: 'No original file' });
 
-  const absPath = path.join(DATA_DIR, file.file_path);
+  const absPath = getDataAbsolutePath(file.file_path);
   res.json({ absPath, filePath: file.file_path, fileName: file.file_name });
 });
 

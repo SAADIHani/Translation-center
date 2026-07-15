@@ -12,6 +12,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Open a folder in Explorer / Finder
   openFolder: (absFolderPath) => ipcRenderer.invoke('shell:openFolder', absFolderPath),
 
+  saveClientFile: (payload) => ipcRenderer.invoke('client-file:save', payload),
+  getClientFile: (payload) => ipcRenderer.invoke('client-file:get', payload),
+  readClientFile: (absPath) => ipcRenderer.invoke('client-file:read', absPath),
+  openClientTaskFolder: (taskId) => ipcRenderer.invoke('client-file:openTaskFolder', taskId),
+
   // Watch a translation file for external saves, returns { ok, error }
   watchFile: (taskId, absPath) => ipcRenderer.invoke('file:watch', taskId, absPath),
 

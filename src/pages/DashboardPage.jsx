@@ -8,6 +8,7 @@ import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, PieCha
 import DateRangeFilter from '../components/DateRangeFilter';
 import PaginationControls from '../components/PaginationControls';
 import { getPresetRange, paginate } from '../utils/dateFilters';
+import { summarizeTranslationPairs } from '../utils/translationPairs';
 
 const STATUS_COLORS = {
   received: '#64748b', advance_paid: '#eab308', assigned: '#3b82f6',
@@ -23,8 +24,8 @@ export default function DashboardPage() {
   const [overview, setOverview] = useState(null);
   const [recentTasks, setRecentTasks] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [datePreset, setDatePreset] = useState('today');
-  const initialRange = getPresetRange('today');
+  const [datePreset, setDatePreset] = useState('year');
+  const initialRange = getPresetRange('year');
   const [from, setFrom] = useState(initialRange.from);
   const [to, setTo] = useState(initialRange.to);
   const [page, setPage] = useState(1);
@@ -51,6 +52,17 @@ export default function DashboardPage() {
   if (loading) return <div className="empty-state"><p>{t('common.loading')}</p></div>;
 
   const pagedRecentTasks = paginate(recentTasks, page, 8);
+
+  function openOverdueTasks() {
+    navigate('/tasks?overdue=1');
+  }
+
+  function handleActionKeyDown(event, action) {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      action();
+    }
+  }
 
   function handlePresetChange(preset) {
     setDatePreset(preset);
@@ -95,6 +107,9 @@ export default function DashboardPage() {
           <div className="alert-banner">
             <div className="overdue-dot" />
             {overdueCount} {t('dashboard.overdueAlert')} - {t('alerts.overdue')}
+            <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={openOverdueTasks}>
+              {t('tasks.openOverdueList')}
+            </button>
           </div>
         )}
 
@@ -156,7 +171,13 @@ export default function DashboardPage() {
               <div className="stat-value" style={{ color: 'var(--green)' }}>{overview?.counts?.completed ?? 0}</div>
             </div>
           </div>
-          <div className="stat-card">
+          <div
+            className="stat-card stat-card-action"
+            role="button"
+            tabIndex={0}
+            onClick={openOverdueTasks}
+            onKeyDown={(event) => handleActionKeyDown(event, openOverdueTasks)}
+          >
             <div className="stat-icon" style={{ background: 'var(--red-soft)', color: 'var(--red)' }}>⚠</div>
             <div>
               <div className="stat-label">{t('dashboard.overdue')}</div>
@@ -243,7 +264,7 @@ export default function DashboardPage() {
                     <tr key={task.id} style={{ cursor: 'pointer' }} onClick={() => navigate(`/tasks/${task.id}`)}>
                       <td className="text-muted text-sm">#{String(task.id).padStart(4,'0')}</td>
                       <td className="font-bold">{task.client_name}</td>
-                      <td className="text-sm">{task.source_language} → {task.target_language}</td>
+                      <td className="text-sm">{summarizeTranslationPairs(task)}</td>
                       <td className="text-sm text-muted">{new Date(task.deadline).toLocaleDateString()}</td>
                       <td><StatusBadge status={task.status} /></td>
                       <td className="text-sm text-muted">{task.assigned_to_name || '—'}</td>

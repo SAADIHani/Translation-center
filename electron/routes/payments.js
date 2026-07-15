@@ -1,11 +1,13 @@
 const router = require('express').Router();
 const { getDb } = require('../db');
 const { requireAuth } = require('../middleware');
+const { attachTranslationPairs } = require('../taskHelpers');
 
 router.use(requireAuth);
 
 router.get('/', (_req, res) => {
-  res.json(getDb().prepare(`
+  const db = getDb();
+  const payments = db.prepare(`
     SELECT
       p.*,
       u.name  AS confirmed_by_name,
@@ -23,12 +25,24 @@ router.get('/', (_req, res) => {
     LEFT JOIN users u  ON p.confirmed_by  = u.id
     LEFT JOIN tasks t  ON p.task_id       = t.id
     LEFT JOIN users a  ON t.assigned_to   = a.id
-    LEFT JOIN (
+      LEFT JOIN (
       SELECT task_id, SUM(amount) as total_paid
       FROM payments GROUP BY task_id
     ) tp ON tp.task_id = t.id
     ORDER BY p.confirmed_at DESC
-  `).all());
+  `).all();
+  const taskPairs = new Map(
+    attachTranslationPairs(db, payments.map((payment) => ({
+      id: payment.task_id,
+      source_language: payment.source_language,
+      target_language: payment.target_language,
+    }))).map((task) => [task.id, task.language_pairs_summary]),
+  );
+
+  res.json(payments.map((payment) => ({
+    ...payment,
+    language_pairs_summary: taskPairs.get(payment.task_id) || `${payment.source_language} → ${payment.target_language}`,
+  })));
 });
 
 router.get('/by-task/:taskId', (req, res) => {

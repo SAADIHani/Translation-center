@@ -30,6 +30,45 @@ const ENTRY_SCRIPT = path.resolve(__dirname, 'index.js');
 const PORT = Number(process.env.TRANSLATION_CENTER_PORT) || 3001;
 const FW_RULE_NAME = 'Translation Center Service (TCP 3001)';
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function readServiceState() {
+  try {
+    const out = execSync(`sc query "${SERVICE_NAME}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const line = out.split(/\r?\n/).find((entry) => entry.includes('STATE')) || '';
+    const match = line.match(/STATE\s*:\s*\d+\s+(\w+)/i);
+    return match ? match[1].toUpperCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+async function ensureServiceRunning() {
+  const state = readServiceState();
+  if (state !== 'RUNNING' && state !== 'START_PENDING') {
+    try {
+      execSync(`sc start "${SERVICE_NAME}"`, { stdio: 'inherit' });
+    } catch (err) {
+      console.warn('[install] sc start failed (continuing):', err.message);
+    }
+  }
+
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const nextState = readServiceState();
+    if (nextState === 'RUNNING') {
+      console.log(`[install] service "${SERVICE_NAME}" is running`);
+      return true;
+    }
+    await sleep(1000);
+  }
+
+  console.warn(`[install] service "${SERVICE_NAME}" did not reach RUNNING state within 30s`);
+  return false;
+}
+
 // We must run the backend under the SAME Node ABI that better-sqlite3 was
 // compiled against. The packaged Electron binary IS that runtime, so we use
 // it as our "node interpreter" via ELECTRON_RUN_AS_NODE=1.
@@ -116,18 +155,20 @@ const svc = new Service({
   maxRestarts: 10,
 });
 
-svc.on('install', () => {
+svc.on('install', async () => {
   console.log(`[install] service "${SERVICE_NAME}" installed`);
   configureServiceStartup();
   addFirewallRule();
-  svc.start();
+  try { svc.start(); } catch {}
+  await ensureServiceRunning();
 });
 
-svc.on('alreadyinstalled', () => {
+svc.on('alreadyinstalled', async () => {
   console.log(`[install] service "${SERVICE_NAME}" already installed; restarting`);
   configureServiceStartup();
   addFirewallRule();
   try { svc.restart(); } catch { svc.start(); }
+  await ensureServiceRunning();
 });
 
 svc.on('start', () => {

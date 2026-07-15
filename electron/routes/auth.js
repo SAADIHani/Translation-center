@@ -104,7 +104,7 @@ router.get('/me', (req, res) => {
     db.prepare('DELETE FROM sessions WHERE token_hash=?').run(hashToken(token));
     return res.status(401).json({ error: 'Session expired' });
   }
-  const user = db.prepare('SELECT id,name,email,role,post_id,preferred_language,is_active,created_at FROM users WHERE id=?').get(session.user_id);
+  const user = db.prepare('SELECT id,name,email,role,post_id,preferred_language,theme_preference,is_active,created_at FROM users WHERE id=?').get(session.user_id);
   res.json(user);
 });
 
@@ -113,13 +113,15 @@ router.get('/me', (req, res) => {
 router.post('/change-password', requireAuth, async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body || {};
-    if (!currentPassword || !newPassword) {
+    const cleanCurrentPassword = String(currentPassword || '');
+    const cleanNewPassword = String(newPassword || '').trim();
+    if (!cleanCurrentPassword || !cleanNewPassword) {
       return res.status(400).json({ error: 'Current and new password are required' });
     }
-    if (String(newPassword).length < 6) {
+    if (cleanNewPassword.length < 6) {
       return res.status(400).json({ error: 'New password must be at least 6 characters' });
     }
-    if (currentPassword === newPassword) {
+    if (cleanCurrentPassword === cleanNewPassword) {
       return res.status(400).json({ error: 'New password must be different from the current one' });
     }
 
@@ -129,14 +131,14 @@ router.post('/change-password', requireAuth, async (req, res) => {
 
     let valid = false;
     try {
-      valid = bcrypt.compareSync(currentPassword, user.password_hash || '');
+      valid = bcrypt.compareSync(cleanCurrentPassword, user.password_hash || '');
     } catch (e) {
       console.error('[auth] change-password compare failed:', e);
       return res.status(500).json({ error: 'Auth backend error' });
     }
     if (!valid) return res.status(401).json({ error: 'Current password is incorrect' });
 
-    const hash = await bcrypt.hash(newPassword, 10);
+    const hash = await bcrypt.hash(cleanNewPassword, 10);
     db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hash, user.id);
 
     // Invalidate all other sessions; keep the current one so the user stays signed in.

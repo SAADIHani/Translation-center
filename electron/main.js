@@ -1,13 +1,16 @@
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const fs   = require('fs');
+const { execFileSync } = require('child_process');
 const { startServer } = require('./server');
 const { ActivationManager } = require('./activation');
 const { getInstallMode, isServiceInstallMode } = require('./installMode');
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 const isWindows = process.platform === 'win32';
+const useEmbeddedLanServerMode = !isDev && !isWindows;
 const APP_URL = 'http://127.0.0.1:3001';
+const WINDOWS_SERVICE_NAME = 'TranslationCenterService';
 const installMode = getInstallMode();
 const serviceManagedMode = !isDev && isWindows && isServiceInstallMode(installMode);
 
@@ -22,6 +25,178 @@ let mainWindow;
 let serverInstance; // http.Server reference so we can close it on quit
 // Map of taskId → chokidar watcher (so we can stop old ones)
 const watchers = new Map();
+
+function sanitizeLocalFileName(fileName) {
+  return path.basename(String(fileName || 'document.docx')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+}
+
+function getClientFilesDir() {
+  const baseDir = app.isReady() ? app.getPath('userData') : path.join(require('os').tmpdir(), 'translation-center-app');
+  return path.join(baseDir, 'client-files');
+}
+
+function getClientTaskDir(taskId) {
+  const safeTaskId = String(taskId || 'task').replace(/[^a-z0-9_-]/gi, '_');
+  return path.join(getClientFilesDir(), `task-${safeTaskId}`);
+}
+
+function isInsideClientFilesDir(absPath) {
+  const root = path.resolve(getClientFilesDir());
+  const target = path.resolve(String(absPath || ''));
+  return target === root || target.startsWith(`${root}${path.sep}`);
+}
+
+function bufferFromIpcBytes(bytes) {
+  if (!bytes) return Buffer.alloc(0);
+  if (Buffer.isBuffer(bytes)) return bytes;
+  if (bytes instanceof ArrayBuffer) return Buffer.from(bytes);
+  if (ArrayBuffer.isView(bytes)) return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (Array.isArray(bytes)) return Buffer.from(bytes);
+  if (Array.isArray(bytes.data)) return Buffer.from(bytes.data);
+  return Buffer.from(bytes);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function escapeHtml(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getStartupScreenUrl(title, detail) {
+  const html = `<!doctype html>
+  <html>
+    <head>
+      <meta charset="utf-8" />
+      <title>${escapeHtml(title)}</title>
+      <style>
+        :root {
+          color-scheme: light dark;
+          --bg-a: #081120;
+          --bg-b: #10263b;
+          --card: rgba(11, 28, 45, 0.78);
+          --border: rgba(143, 191, 230, 0.18);
+          --text: #eef6ff;
+          --muted: rgba(238, 246, 255, 0.72);
+          --accent: #65b3ff;
+        }
+        * { box-sizing: border-box; }
+        body {
+          margin: 0;
+          min-height: 100vh;
+          display: grid;
+          place-items: center;
+          font-family: "Segoe UI", Arial, sans-serif;
+          background:
+            radial-gradient(circle at top left, rgba(101,179,255,0.18), transparent 28%),
+            linear-gradient(180deg, var(--bg-a), var(--bg-b));
+          color: var(--text);
+        }
+        .shell {
+          width: min(560px, calc(100vw - 48px));
+          padding: 28px 30px;
+          border-radius: 24px;
+          background: var(--card);
+          border: 1px solid var(--border);
+          box-shadow: 0 24px 80px rgba(0,0,0,0.28);
+        }
+        .eyebrow {
+          color: var(--accent);
+          font-size: 12px;
+          font-weight: 700;
+          letter-spacing: 0.14em;
+          text-transform: uppercase;
+          margin-bottom: 12px;
+        }
+        h1 {
+          margin: 0 0 10px;
+          font-size: 30px;
+          line-height: 1.08;
+          font-weight: 800;
+          letter-spacing: -0.04em;
+        }
+        p {
+          margin: 0;
+          color: var(--muted);
+          font-size: 15px;
+          line-height: 1.6;
+        }
+        .meter {
+          margin-top: 22px;
+          height: 8px;
+          border-radius: 999px;
+          overflow: hidden;
+          background: rgba(255,255,255,0.08);
+        }
+        .meter::before {
+          content: "";
+          display: block;
+          width: 34%;
+          height: 100%;
+          border-radius: inherit;
+          background: linear-gradient(90deg, rgba(101,179,255,0.25), var(--accent), rgba(101,179,255,0.25));
+          animation: slide 1.2s ease-in-out infinite;
+        }
+        @keyframes slide {
+          0% { transform: translateX(-120%); }
+          100% { transform: translateX(360%); }
+        }
+      </style>
+    </head>
+    <body>
+      <main class="shell">
+        <div class="eyebrow">Translation Center</div>
+        <h1>${escapeHtml(title)}</h1>
+        <p>${escapeHtml(detail)}</p>
+        <div class="meter"></div>
+      </main>
+    </body>
+  </html>`;
+
+  return `data:text/html;charset=UTF-8,${encodeURIComponent(html)}`;
+}
+
+function showStartupScreen(title, detail) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const nextUrl = getStartupScreenUrl(title, detail);
+  if (mainWindow.webContents.getURL() === nextUrl) return;
+  mainWindow.loadURL(nextUrl).catch(() => {});
+}
+
+function readWindowsServiceState() {
+  if (!isWindows) return '';
+  try {
+    const out = execFileSync('sc', ['query', WINDOWS_SERVICE_NAME], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const line = out.split(/\r?\n/).find((entry) => entry.includes('STATE')) || '';
+    const match = line.match(/STATE\s*:\s*\d+\s+(\w+)/i);
+    return match ? match[1].toUpperCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+function tryStartWindowsService() {
+  if (!isWindows) return false;
+  try {
+    execFileSync('sc', ['start', WINDOWS_SERVICE_NAME], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function waitForServer(url, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
@@ -41,6 +216,52 @@ async function waitForServer(url, timeoutMs = 20000) {
   throw new Error(`Timed out waiting for the Translation Center service at ${url}: ${lastError?.message || 'unknown error'}`);
 }
 
+async function startEmbeddedServiceFallback(error) {
+  process.env.TRANSLATION_CENTER_SERVICE_MODE = '1';
+  serverInstance = await startServer();
+  dialog.showMessageBox(mainWindow || undefined, {
+    type: 'warning',
+    title: 'Service Startup Warning',
+    message: 'The Windows service did not respond in time. Translation Center started the backend inside the desktop app for this session.',
+    detail: error?.message || String(error),
+  }).catch(() => {});
+}
+
+async function ensureManagedBackendReady() {
+  showStartupScreen(
+    'Starting Translation Center',
+    installMode === 'both'
+      ? 'Connecting to the Windows service. If it is unavailable, the desktop app will start its built-in server automatically.'
+      : 'Connecting to the Windows service.'
+  );
+
+  let serviceState = readWindowsServiceState();
+  if (!['RUNNING', 'START_PENDING'].includes(serviceState)) {
+    tryStartWindowsService();
+    await sleep(1500);
+    serviceState = readWindowsServiceState();
+  }
+
+  const timeoutMs = installMode === 'both'
+    ? (['RUNNING', 'START_PENDING'].includes(serviceState) ? 15000 : 4000)
+    : 45000;
+
+  try {
+    await waitForServer(APP_URL, timeoutMs);
+  } catch (error) {
+    const latestServiceState = readWindowsServiceState();
+    if (installMode === 'both' && !['RUNNING', 'START_PENDING'].includes(latestServiceState)) {
+      showStartupScreen(
+        'Starting Local Server',
+        'The Windows service is not responding. Translation Center is switching to the built-in server for this session.'
+      );
+      await startEmbeddedServiceFallback(error);
+      return;
+    }
+    throw error;
+  }
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1400,
@@ -58,13 +279,7 @@ function createWindow() {
     show: false,
   });
 
-  if (isDev) {
-    mainWindow.loadURL('http://localhost:5173');
-    // Only open DevTools in dev, and don't open them on Windows by default
-    // mainWindow.webContents.openDevTools();
-  } else {
-    mainWindow.loadURL(APP_URL);
-  }
+  showStartupScreen('Starting Translation Center', 'Preparing the desktop app…');
 
   mainWindow.once('ready-to-show', () => mainWindow.show());
 
@@ -73,14 +288,29 @@ function createWindow() {
   });
 }
 
+async function loadAppWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const targetUrl = isDev ? 'http://localhost:5173' : APP_URL;
+  if (mainWindow.webContents.getURL() === targetUrl) return;
+  await mainWindow.loadURL(targetUrl);
+  if (!mainWindow.isVisible()) mainWindow.show();
+}
+
 app.whenReady().then(async () => {
+  createWindow();
   try {
     if (serviceManagedMode) {
-      await waitForServer(APP_URL);
+      await ensureManagedBackendReady();
     } else {
+      if (useEmbeddedLanServerMode) {
+        // On macOS/Linux there is no Windows service installer. Run the
+        // bundled backend in LAN mode so this desktop machine can temporarily
+        // act as the office server for client posts on the same network.
+        process.env.TRANSLATION_CENTER_SERVICE_MODE = '1';
+      }
       serverInstance = await startServer();
     }
-    createWindow();
+    await loadAppWindow();
   } catch (error) {
     dialog.showErrorBox('Startup Error', error?.stack || String(error));
     app.exit(1);
@@ -147,6 +377,55 @@ ipcMain.handle('shell:openFolder', async (_event, absFolderPath) => {
   return { error: err || null };
 });
 
+// Save a server file as a local working copy on the client machine.
+ipcMain.handle('client-file:save', async (_event, { taskId, fileName, bytes } = {}) => {
+  try {
+    const folderPath = getClientTaskDir(taskId);
+    fs.mkdirSync(folderPath, { recursive: true });
+    const safeName = sanitizeLocalFileName(fileName);
+    const absPath = path.join(folderPath, safeName);
+    fs.writeFileSync(absPath, bufferFromIpcBytes(bytes));
+    return { ok: true, absPath, folderPath, fileName: safeName };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+});
+
+ipcMain.handle('client-file:read', async (_event, absPath) => {
+  try {
+    if (!isInsideClientFilesDir(absPath)) return { ok: false, error: 'File is outside the client working folder' };
+    if (!fs.existsSync(absPath)) return { ok: false, error: 'File not found: ' + absPath };
+    return { ok: true, fileName: path.basename(absPath), bytes: fs.readFileSync(absPath) };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+});
+
+ipcMain.handle('client-file:get', async (_event, { taskId, fileName } = {}) => {
+  try {
+    const folderPath = getClientTaskDir(taskId);
+    const safeName = sanitizeLocalFileName(fileName);
+    const absPath = path.join(folderPath, safeName);
+    if (!fs.existsSync(absPath)) {
+      return { ok: false, exists: false, absPath, folderPath, fileName: safeName };
+    }
+    return { ok: true, exists: true, absPath, folderPath, fileName: safeName };
+  } catch (error) {
+    return { ok: false, exists: false, error: error.message };
+  }
+});
+
+ipcMain.handle('client-file:openTaskFolder', async (_event, taskId) => {
+  try {
+    const folderPath = getClientTaskDir(taskId);
+    fs.mkdirSync(folderPath, { recursive: true });
+    const err = await shell.openPath(folderPath);
+    return { ok: !err, error: err || null, folderPath };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+});
+
 // ── IPC: watch a file for external changes (translator saved in Word)
 //   Sends 'file:changed' event back to renderer whenever the file is written.
 ipcMain.handle('file:watch', async (_event, taskId, absPath) => {
@@ -165,11 +444,16 @@ ipcMain.handle('file:watch', async (_event, taskId, absPath) => {
     awaitWriteFinish: { stabilityThreshold: 800, pollInterval: 100 },
   });
 
-  watcher.on('change', () => {
+  const emitChanged = () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('file:changed', { taskId, absPath });
     }
-  });
+  };
+
+  // Word often saves by replacing the file atomically, which can emit "add"
+  // instead of a plain "change" depending on the platform and filesystem.
+  watcher.on('change', emitChanged);
+  watcher.on('add', emitChanged);
 
   watchers.set(taskId, watcher);
   return { ok: true };
@@ -195,7 +479,10 @@ ipcMain.handle('activation:validate-key', async (_event, key) => {
 ipcMain.handle('app:get-runtime-info', async () => {
   return {
     installMode,
+    isPackaged: app.isPackaged,
+    platform: process.platform,
     serviceManagedMode,
+    embeddedServerMode: Boolean(serverInstance),
     appUrl: APP_URL,
   };
 });

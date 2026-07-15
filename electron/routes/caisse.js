@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const { getDb } = require('../db');
-const { requireAuth, requireAdmin } = require('../middleware');
+const { requireAuth, requireStrictAdmin } = require('../middleware');
+const { attachTranslationPairs } = require('../taskHelpers');
 
 router.use(requireAuth);
 
@@ -65,7 +66,7 @@ router.get('/summary', (req, res) => {
 router.get('/payments', (req, res) => {
   try {
     const db = getDb();
-    res.json(db.prepare(`
+    const payments = db.prepare(`
       SELECT p.*,
         u.name  AS confirmed_by_name,
         t.client_name,
@@ -87,7 +88,20 @@ router.get('/payments', (req, res) => {
         FROM payments GROUP BY task_id
       ) tp ON tp.task_id = t.id
       ORDER BY p.confirmed_at DESC
-    `).all());
+    `).all();
+
+    const taskPairs = new Map(
+      attachTranslationPairs(db, payments.map((payment) => ({
+        id: payment.task_id,
+        source_language: payment.source_language,
+        target_language: payment.target_language,
+      }))).map((task) => [task.id, task.language_pairs_summary]),
+    );
+
+    res.json(payments.map((payment) => ({
+      ...payment,
+      language_pairs_summary: taskPairs.get(payment.task_id) || `${payment.source_language} → ${payment.target_language}`,
+    })));
   } catch (err) {
     console.error('[caisse/payments]', err);
     res.status(500).json({ error: err.message });
@@ -98,7 +112,7 @@ router.get('/payments', (req, res) => {
 router.get('/refunds', (req, res) => {
   try {
     const db = getDb();
-    res.json(db.prepare(`
+    const refunds = db.prepare(`
       SELECT r.*,
         t.client_name,
         t.status AS task_status,
@@ -109,7 +123,20 @@ router.get('/refunds', (req, res) => {
       LEFT JOIN tasks t ON r.task_id = t.id
       LEFT JOIN users u ON r.refunded_by = u.id
       ORDER BY r.refunded_at DESC
-    `).all());
+    `).all();
+
+    const taskPairs = new Map(
+      attachTranslationPairs(db, refunds.map((refund) => ({
+        id: refund.task_id,
+        source_language: refund.source_language,
+        target_language: refund.target_language,
+      }))).map((task) => [task.id, task.language_pairs_summary]),
+    );
+
+    res.json(refunds.map((refund) => ({
+      ...refund,
+      language_pairs_summary: taskPairs.get(refund.task_id) || `${refund.source_language} → ${refund.target_language}`,
+    })));
   } catch (err) {
     console.error('[caisse/refunds]', err);
     res.status(500).json({ error: err.message });
@@ -132,8 +159,8 @@ router.get('/expenses', (req, res) => {
   }
 });
 
-// ── POST /api/caisse/expenses — admin only ──────────────────────────────────
-router.post('/expenses', requireAdmin, (req, res) => {
+// ── POST /api/caisse/expenses — any authenticated user ──────────────────────
+router.post('/expenses', (req, res) => {
   try {
     const { label, amount, category, note } = req.body;
     if (!label || !amount) return res.status(400).json({ error: 'label and amount required' });
@@ -154,7 +181,7 @@ router.post('/expenses', requireAdmin, (req, res) => {
 });
 
 // ── PUT /api/caisse/expenses/:id — admin only ────────────────────────────────
-router.put('/expenses/:id', requireAdmin, (req, res) => {
+router.put('/expenses/:id', requireStrictAdmin, (req, res) => {
   try {
     const { label, amount, category, note } = req.body;
     if (!label || !amount) return res.status(400).json({ error: 'label and amount required' });
@@ -178,7 +205,7 @@ router.put('/expenses/:id', requireAdmin, (req, res) => {
 });
 
 // ── DELETE /api/caisse/expenses/:id — admin only ────────────────────────────
-router.delete('/expenses/:id', requireAdmin, (req, res) => {
+router.delete('/expenses/:id', requireStrictAdmin, (req, res) => {
   try {
     getDb().prepare('DELETE FROM expenses WHERE id=?').run(req.params.id);
     res.json({ ok: true });

@@ -408,7 +408,7 @@ export default function CaissePage() {
                   <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => navigate(`/tasks/${p.task_id}`)}>
                     <td className="text-sm text-muted">#{String(p.task_id).padStart(4, '0')}</td>
                     <td className="font-bold">{p.client_name || '—'}</td>
-                    <td className="text-sm">{p.source_language} → {p.target_language}</td>
+                    <td className="text-sm">{p.language_pairs_summary || `${p.source_language} → ${p.target_language}`}</td>
                     <td><span style={{ color: 'var(--green)', fontWeight: 700 }}>{(p.amount || 0).toLocaleString()} {currency}</span></td>
                     <td><StatusBadge status={p.task_status} /></td>
                     <td className="text-sm">{p.assigned_to_name || '—'}</td>

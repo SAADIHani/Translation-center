@@ -2,6 +2,7 @@ const router = require('express').Router();
 const path = require('path');
 const { getDb } = require('../db');
 const { requireAuth } = require('../middleware');
+const { attachTranslationPairs } = require('../taskHelpers');
 
 router.use(requireAuth);
 
@@ -19,7 +20,7 @@ router.get('/overview', (req, res) => {
 
   const totalPayments = db.prepare("SELECT COALESCE(SUM(amount),0) as total FROM payments WHERE confirmed_at BETWEEN ? AND ?").get(fromStart, toEnd).total;
   const totalTasks = db.prepare("SELECT COUNT(*) as c FROM tasks WHERE created_at BETWEEN ? AND ?").get(fromStart, toEnd).c;
-  const overdueTasks = db.prepare("SELECT COUNT(*) as c FROM tasks WHERE deadline < datetime('now') AND status NOT IN ('completed','cancelled') AND created_at BETWEEN ? AND ?").get(fromStart, toEnd).c;
+  const overdueTasks = db.prepare("SELECT COUNT(*) as c FROM tasks WHERE datetime(deadline) < datetime('now') AND status NOT IN ('completed','cancelled') AND created_at BETWEEN ? AND ?").get(fromStart, toEnd).c;
   const avgTurnaround = db.prepare(`
     SELECT AVG(CAST((julianday(updated_at) - julianday(created_at)) * 24 AS REAL)) as avg_hours
     FROM tasks WHERE status='validated' AND created_at BETWEEN ? AND ?
@@ -49,8 +50,12 @@ router.get('/by-language', (req, res) => {
   const fromStart = from || '2000-01-01';
   const toEnd = to ? to + 'T23:59:59' : '2099-12-31T23:59:59';
   const data = db.prepare(`
-    SELECT source_language, target_language, COUNT(*) as count
-    FROM tasks WHERE created_at BETWEEN ? AND ? GROUP BY source_language, target_language ORDER BY count DESC
+    SELECT p.source_language, p.target_language, COUNT(*) as count
+    FROM task_translation_pairs p
+    INNER JOIN tasks t ON t.id = p.task_id
+    WHERE t.created_at BETWEEN ? AND ?
+    GROUP BY p.source_language, p.target_language
+    ORDER BY count DESC
   `).all(fromStart, toEnd);
   res.json(data);
 });
@@ -109,23 +114,33 @@ router.get('/export', async (req, res) => {
   const { format, from, to } = req.query;
   const db = getDb();
 
-  const tasks = db.prepare(`
+  const tasks = attachTranslationPairs(db, db.prepare(`
     SELECT t.id, t.client_name, t.source_language, t.target_language,
            t.status, t.advance_amount, t.advance_confirmed,
            t.deadline, t.created_at,
            u1.name as assigned_to_name,
-           u2.name as validated_by_name
+           u2.name as validated_by_name,
+           COALESCE(pay.total_paid, 0) as payments_total,
+           CASE
+             WHEN COALESCE(pay.total_paid, 0) > 0 THEN COALESCE(pay.total_paid, 0)
+             ELSE COALESCE(t.advance_amount, 0)
+           END as credited_paid
     FROM tasks t
     LEFT JOIN users u1 ON t.assigned_to = u1.id
     LEFT JOIN users u2 ON t.validated_by = u2.id
+    LEFT JOIN (
+      SELECT task_id, SUM(amount) as total_paid
+      FROM payments
+      GROUP BY task_id
+    ) pay ON pay.task_id = t.id
     WHERE t.created_at BETWEEN ? AND ?
     ORDER BY t.created_at DESC
-  `).all(from || '2000-01-01', (to || '2099-12-31') + 'T23:59:59');
+  `).all(from || '2000-01-01', (to || '2099-12-31') + 'T23:59:59'));
 
   const overview = {
     total: tasks.length,
     validated: tasks.filter(t => t.status === 'validated').length,
-    totalPayments: tasks.reduce((s, t) => s + (t.advance_amount || 0), 0),
+    totalPayments: tasks.reduce((s, t) => s + (t.credited_paid || 0), 0),
   };
 
   if (format === 'excel') {
@@ -148,10 +163,9 @@ router.get('/export', async (req, res) => {
       sheet.columns = [
         { header: 'ID', key: 'id', width: 8 },
         { header: 'Client', key: 'client_name', width: 20 },
-        { header: 'From', key: 'source_language', width: 14 },
-        { header: 'To', key: 'target_language', width: 14 },
+        { header: 'Language Pairs', key: 'language_pairs_summary', width: 28 },
         { header: 'Status', key: 'status', width: 14 },
-        { header: 'Advance (DA)', key: 'advance_amount', width: 14 },
+        { header: 'Total Paid (DA)', key: 'credited_paid', width: 16 },
         { header: 'Assigned To', key: 'assigned_to_name', width: 18 },
         { header: 'Validated By', key: 'validated_by_name', width: 18 },
         { header: 'Deadline', key: 'deadline', width: 20 },
@@ -196,8 +210,8 @@ router.get('/export', async (req, res) => {
       doc.fontSize(12).font('Helvetica-Bold').text('Tasks');
       doc.moveDown(0.5);
 
-      const cols = [40, 130, 100, 80, 80, 80, 100, 100, 100];
-      const headers = ['#', 'Client', 'Languages', 'Status', 'Advance', 'Assigned', 'Validated By', 'Deadline', 'Created'];
+      const cols = [40, 130, 140, 80, 90, 100, 100, 100, 100];
+      const headers = ['#', 'Client', 'Languages', 'Status', 'Total Paid', 'Assigned', 'Validated By', 'Deadline', 'Created'];
       let x = doc.page.margins.left;
       const headerY = doc.y;
 
@@ -218,9 +232,9 @@ router.get('/export', async (req, res) => {
         const row = [
           String(task.id).padStart(4, '0'),
           task.client_name,
-          `${task.source_language} → ${task.target_language}`,
+          task.language_pairs_summary || `${task.source_language} → ${task.target_language}`,
           task.status,
-          `${(task.advance_amount || 0).toLocaleString()} DA`,
+          `${(task.credited_paid || 0).toLocaleString()} DA`,
           task.assigned_to_name || '—',
           task.validated_by_name || '—',
           task.deadline ? new Date(task.deadline).toLocaleDateString() : '—',

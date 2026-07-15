@@ -16,7 +16,16 @@ import UsersPage from './pages/UsersPage';
 import ReportsPage from './pages/ReportsPage';
 import CaissePage from './pages/CaissePage';
 import ParametersPage from './pages/ParametersPage';
+import ClientsPage from './pages/ClientsPage';
 import ToastContainer from './components/ToastContainer';
+import {
+  canAccessCaisse,
+  canAccessReports,
+  canAccessSettings,
+  canCreateTasks,
+  canManageClients,
+  canUseValidationQueue,
+} from './utils/permissions';
 
 function PrivateRoute({ children, roles }) {
   const { user, loading } = useAuth();
@@ -40,6 +49,7 @@ function homeFor(role) {
 
 function AppRoutes() {
   const { user } = useAuth();
+  const role = user?.role;
   return (
     <>
       <Routes>
@@ -52,14 +62,15 @@ function AppRoutes() {
                                           <Navigate to="/tasks" replace />
           } />
           <Route path="tasks" element={<TasksPage />} />
-          <Route path="tasks/new" element={<PrivateRoute roles={['admin','reception']}><NewTaskPage /></PrivateRoute>} />
+          <Route path="tasks/new" element={canCreateTasks(role) ? <NewTaskPage /> : <Navigate to={homeFor(role)} replace />} />
           <Route path="tasks/:id" element={<TaskDetailPage />} />
           <Route path="tasks/:id/editor" element={<PrivateRoute roles={['translator','senior','admin','reception']}><EditorPage /></PrivateRoute>} />
-          <Route path="validation-queue" element={<PrivateRoute roles={['senior','admin','reception']}><ValidationQueuePage /></PrivateRoute>} />
+          <Route path="validation-queue" element={canUseValidationQueue(role) ? <ValidationQueuePage /> : <Navigate to={homeFor(role)} replace />} />
+          <Route path="clients" element={canManageClients(role) ? <ClientsPage /> : <Navigate to={homeFor(role)} replace />} />
           <Route path="users" element={<PrivateRoute roles={['admin']}><UsersPage /></PrivateRoute>} />
-          <Route path="reports" element={<PrivateRoute roles={['admin']}><ReportsPage /></PrivateRoute>} />
-          <Route path="caisse" element={<PrivateRoute roles={['admin']}><CaissePage /></PrivateRoute>} />
-          <Route path="settings" element={<PrivateRoute roles={['admin']}><ParametersPage /></PrivateRoute>} />
+          <Route path="reports" element={canAccessReports(role) ? <ReportsPage /> : <Navigate to={homeFor(role)} replace />} />
+          <Route path="caisse" element={canAccessCaisse(role) ? <CaissePage /> : <Navigate to={homeFor(role)} replace />} />
+          <Route path="settings" element={canAccessSettings(role) ? <ParametersPage /> : <Navigate to={homeFor(role)} replace />} />
         </Route>
         <Route path="*" element={<Navigate to={user ? homeFor(user.role) : '/login'} replace />} />
       </Routes>

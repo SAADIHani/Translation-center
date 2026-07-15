@@ -1,0 +1,357 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { api, apiFetch } from '../api';
+import { useSocket } from '../context/SocketContext';
+import StatusBadge from '../components/StatusBadge';
+import { summarizeTranslationPairs } from '../utils/translationPairs';
+import { formatDeadlineForDisplay } from '../utils/deadlines';
+
+function isValidAlgerianPhone(value) {
+  return /^(0)(5|6|7)\d{8}$/.test(String(value || '').replace(/\s+/g, ''));
+}
+
+function ClientModal({ client, onClose, onSave }) {
+  const { t } = useTranslation();
+  const [form, setForm] = useState({
+    full_name: client?.full_name || '',
+    phone: client?.phone || '',
+    email: client?.email || '',
+  });
+
+  function handleSubmit(event) {
+    event.preventDefault();
+    onSave(form);
+  }
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" onClick={(event) => event.stopPropagation()} style={{ maxWidth: 520 }}>
+        <div className="modal-header">
+          <h3>{client ? t('clients.edit', 'Edit Client') : t('clients.create', 'Create Client')}</h3>
+          <button className="modal-close" onClick={onClose}>✕</button>
+        </div>
+        <form onSubmit={handleSubmit}>
+          <div className="modal-body" style={{ display: 'grid', gap: 14 }}>
+            <div>
+              <label className="form-label">{t('clients.fullName', 'Full Name')}</label>
+              <input
+                className="input"
+                value={form.full_name}
+                onChange={(event) => setForm((current) => ({ ...current, full_name: event.target.value }))}
+              />
+            </div>
+            <div>
+              <label className="form-label">{t('clients.phone', 'Phone Number')}</label>
+              <input
+                className="input"
+                value={form.phone}
+                onChange={(event) => setForm((current) => ({ ...current, phone: event.target.value }))}
+              />
+            </div>
+            <div>
+              <label className="form-label">{t('clients.email', 'Email')}</label>
+              <input
+                className="input"
+                type="email"
+                value={form.email}
+                onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))}
+              />
+            </div>
+          </div>
+          <div className="modal-footer">
+            <button type="button" className="btn btn-ghost" onClick={onClose}>{t('common.cancel')}</button>
+            <button type="submit" className="btn btn-primary">{t('common.save')}</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export default function ClientsPage() {
+  const { t } = useTranslation();
+  const { addToast } = useSocket();
+  const navigate = useNavigate();
+  const [clients, setClients] = useState([]);
+  const [selectedId, setSelectedId] = useState(null);
+  const [selectedClient, setSelectedClient] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState('');
+  const [modalClient, setModalClient] = useState(undefined);
+
+  async function loadClients(nextSelectedId) {
+    setLoading(true);
+    try {
+      const data = await api.getClients();
+      setClients(data);
+      const resolvedSelectedId = nextSelectedId || selectedId || data[0]?.id || null;
+      setSelectedId(resolvedSelectedId);
+      if (resolvedSelectedId) {
+        const detail = await api.getClient(resolvedSelectedId);
+        setSelectedClient(detail);
+      } else {
+        setSelectedClient(null);
+      }
+    } catch (error) {
+      addToast(error.message, 'error');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadClients();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function selectClient(id) {
+    setSelectedId(id);
+    try {
+      const detail = await api.getClient(id);
+      setSelectedClient(detail);
+    } catch (error) {
+      addToast(error.message, 'error');
+    }
+  }
+
+  async function handleSaveClient(form) {
+    if (!form.full_name.trim()) {
+      addToast(t('clients.requiredName', 'Client name is required'), 'error');
+      return;
+    }
+    if (!isValidAlgerianPhone(form.phone)) {
+      addToast(t('clients.phoneInvalid', 'Use a valid Algerian phone number'), 'error');
+      return;
+    }
+
+    try {
+      if (modalClient?.id) {
+        await api.updateClient(modalClient.id, form);
+        addToast(t('clients.updated', 'Client updated'), 'success');
+        await loadClients(modalClient.id);
+      } else {
+        const response = await api.createClient(form);
+        addToast(t('clients.created', 'Client created'), 'success');
+        await loadClients(response.id);
+      }
+      setModalClient(undefined);
+    } catch (error) {
+      addToast(error.message, 'error');
+    }
+  }
+
+  async function handleDeleteClient(client) {
+    if (!window.confirm(t('clients.deleteConfirm', { name: client.full_name }))) return;
+    try {
+      await api.deleteClient(client.id);
+      addToast(t('clients.deleted', 'Client deleted'), 'success');
+      await loadClients();
+    } catch (error) {
+      addToast(error.message, 'error');
+    }
+  }
+
+  async function handleOpenTranslationFile(client) {
+    try {
+      const response = await apiFetch(`/clients/${client.id}/master-document`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const fileName = `${client.full_name || 'translation'}.docx`;
+
+      if (window.electronAPI) {
+        const bytes = await response.arrayBuffer();
+        const saved = await window.electronAPI.saveClientFile({
+          taskId: `client-${client.id}`,
+          fileName,
+          bytes,
+        });
+        if (!saved?.ok || !saved?.absPath) {
+          throw new Error(saved?.error || 'Could not save the translation file locally');
+        }
+
+        const result = await window.electronAPI.openInWord(saved.absPath);
+        if (result?.error) throw new Error(result.error);
+        addToast(t('clients.translationFileOpened', 'Translation file opened'), 'success');
+        return;
+      }
+
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = fileName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      addToast(error.message, 'error');
+    }
+  }
+
+  const filteredClients = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) return clients;
+    return clients.filter((client) =>
+      (client.full_name || '').toLowerCase().includes(query) ||
+      (client.phone || '').toLowerCase().includes(query) ||
+      (client.email || '').toLowerCase().includes(query),
+    );
+  }, [clients, search]);
+
+  return (
+    <>
+      <div className="topbar tasks-topbar">
+        <span className="topbar-title">{t('nav.clients', 'Clients')}</span>
+        <div className="topbar-actions tasks-topbar-actions">
+          <div className="search-bar">
+            <span style={{ color: 'var(--text-3)' }}>🔍</span>
+            <input
+              placeholder={t('clients.search', 'Search clients')}
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </div>
+          <button className="btn btn-primary" onClick={() => setModalClient(null)}>
+            + {t('clients.create', 'Create Client')}
+          </button>
+        </div>
+      </div>
+
+      <div className="page-body">
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 0.9fr) minmax(0, 1.6fr)', gap: 20 }}>
+          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            <div className="card-header" style={{ padding: '18px 18px 12px' }}>
+              <div>
+                <div className="card-title">{t('clients.directory', 'Client Directory')}</div>
+                <div className="card-subtitle">{filteredClients.length} {t('clients.records', 'records')}</div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
+              {loading ? (
+                <div className="empty-state"><p>{t('common.loading')}</p></div>
+              ) : filteredClients.length === 0 ? (
+                <div className="empty-state"><p>{t('clients.empty', 'No clients found')}</p></div>
+              ) : (
+                filteredClients.map((client) => (
+                  <button
+                    key={client.id}
+                    type="button"
+                    className={`client-list-item${selectedId === client.id ? ' active' : ''}`}
+                    onClick={() => selectClient(client.id)}
+                  >
+                    <div>
+                      <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{client.full_name}</div>
+                      <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 4 }}>{client.phone || t('common.notAvailable', 'No phone')}</div>
+                    </div>
+                    <span className="badge badge-assigned">{client.tasks_count || 0}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+            {!selectedClient ? (
+              <div className="card empty-state">
+                <p>{t('clients.selectPrompt', 'Select a client to view details')}</p>
+              </div>
+            ) : (
+              <>
+                <div className="card">
+                  <div className="card-header">
+                    <div>
+                      <div className="card-title">{selectedClient.full_name}</div>
+                      <div className="card-subtitle">{t('clients.createdAt', 'Created')} {new Date(selectedClient.created_at).toLocaleDateString()}</div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button className="btn btn-ghost btn-sm" onClick={() => setModalClient(selectedClient)}>
+                        {t('common.edit')}
+                      </button>
+                      <button className="btn btn-ghost btn-sm" onClick={() => handleOpenTranslationFile(selectedClient)}>
+                        {t('clients.openTranslationFile', 'Open Translation File')}
+                      </button>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        style={{ color: 'var(--red)' }}
+                        onClick={() => handleDeleteClient(selectedClient)}
+                      >
+                        {t('common.delete')}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 14 }}>
+                    <div className="data-panel">
+                      <div className="hero-meta-label">{t('clients.phone', 'Phone Number')}</div>
+                      <div className="hero-meta-value" style={{ fontSize: 16 }}>{selectedClient.phone || '—'}</div>
+                    </div>
+                    <div className="data-panel">
+                      <div className="hero-meta-label">{t('clients.email', 'Email')}</div>
+                      <div className="hero-meta-value" style={{ fontSize: 16 }}>{selectedClient.email || '—'}</div>
+                    </div>
+                    <div className="data-panel">
+                      <div className="hero-meta-label">{t('tasks.filesCount')}</div>
+                      <div className="hero-meta-value" style={{ fontSize: 16 }}>{selectedClient.tasks_count || 0}</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="card">
+                  <div className="card-header">
+                    <div>
+                      <div className="card-title">{t('clients.history', 'Translation History')}</div>
+                      <div className="card-subtitle">{t('clients.historySubtitle', 'Every task previously submitted by this client')}</div>
+                    </div>
+                  </div>
+
+                  {selectedClient.tasks?.length ? (
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>#</th>
+                            <th>{t('tasks.languages')}</th>
+                            <th>{t('tasks.status')}</th>
+                            <th>{t('tasks.deadline')}</th>
+                            <th>{t('common.actions')}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {selectedClient.tasks.map((task) => (
+                            <tr key={task.id}>
+                              <td className="font-bold">#{String(task.id).padStart(4, '0')}</td>
+                              <td>{summarizeTranslationPairs(task)}</td>
+                              <td><StatusBadge status={task.status} /></td>
+                              <td>{formatDeadlineForDisplay(task.deadline)}</td>
+                              <td>
+                                <button className="btn btn-ghost btn-sm" onClick={() => navigate(`/tasks/${task.id}`)}>
+                                  {t('tasks.task')}
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="empty-state"><p>{t('clients.noHistory', 'No task history yet')}</p></div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {modalClient !== undefined && (
+        <ClientModal
+          client={modalClient}
+          onClose={() => setModalClient(undefined)}
+          onSave={handleSaveClient}
+        />
+      )}
+    </>
+  );
+}

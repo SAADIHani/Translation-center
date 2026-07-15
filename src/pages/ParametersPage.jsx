@@ -1,22 +1,24 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
 import { useSocket } from '../context/SocketContext';
-import { getServerBaseUrl, setServerBaseUrl, loadRuntimeInfo, isServiceManagedRuntime } from '../utils/serverConfig';
+import { getServerBaseUrl, getStoredServerBaseUrl, setServerBaseUrl, loadRuntimeInfo, isClientInstallRuntime, isServiceManagedRuntime, prepareServerBaseUrl } from '../utils/serverConfig';
 import { resetConnection } from '../components/ConnectionGate';
 import { api, apiFetch } from '../api';
 import { useAuth } from '../context/AuthContext';
+import { buildDocumentTypeGroups } from '../utils/documentTypes';
 
 export default function ParametersPage() {
   const { t } = useTranslation();
   const { addToast } = useSocket();
-  const { user, updateLanguage } = useAuth();
+  const { user, updateLanguage, updateTheme } = useAuth();
   const [serverUrl, setServerUrlState] = useState('');
   const [activationKey, setActivationKey] = useState('');
   const [activationInfo, setActivationInfo] = useState({ machineId: '', isActivated: false, isTrialActive: false, remainingTrialDays: 0, trialDurationDays: 30 });
   const [savingConfig, setSavingConfig] = useState(false);
   const [activating, setActivating] = useState(false);
   const [serviceManagedMode, setServiceManagedMode] = useState(false);
+  const [clientInstallMode, setClientInstallMode] = useState(false);
 
   // System tab state (admin only)
   const isStrictAdmin = user?.role === 'admin';
@@ -32,6 +34,19 @@ export default function ParametersPage() {
   const [pwNew, setPwNew] = useState('');
   const [pwConfirm, setPwConfirm] = useState('');
   const [pwBusy, setPwBusy] = useState(false);
+  const [deliveryCompanies, setDeliveryCompanies] = useState([]);
+  const [deliveryCompanyName, setDeliveryCompanyName] = useState('');
+  const [editingDeliveryCompanyId, setEditingDeliveryCompanyId] = useState(null);
+  const [deliveryBusy, setDeliveryBusy] = useState(false);
+  const [documentCatalog, setDocumentCatalog] = useState({ categories: [], items: [] });
+  const [documentTypeCategoryKey, setDocumentTypeCategoryKey] = useState('');
+  const [documentTypeName, setDocumentTypeName] = useState('');
+  const [editingDocumentTypeId, setEditingDocumentTypeId] = useState(null);
+  const [documentTypeBusy, setDocumentTypeBusy] = useState(false);
+  const documentTypesByCategory = useMemo(
+    () => buildDocumentTypeGroups(documentCatalog),
+    [documentCatalog],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -39,8 +54,11 @@ export default function ParametersPage() {
       await loadRuntimeInfo();
       if (cancelled) return;
       setServiceManagedMode(isServiceManagedRuntime());
-      setServerUrlState(getServerBaseUrl());
+      setClientInstallMode(isClientInstallRuntime());
+      setServerUrlState(isClientInstallRuntime() ? (getStoredServerBaseUrl() || '') : getServerBaseUrl());
       loadActivationInfo();
+      loadDeliveryCompanies();
+      loadDocumentTypes();
       if (user?.role === 'admin') {
         loadDiagnostics();
       }
@@ -50,6 +68,11 @@ export default function ParametersPage() {
 
   async function loadActivationInfo() {
     try {
+      if (isClientInstallRuntime()) {
+        const info = await api.getActivationStatus();
+        if (info) setActivationInfo(info);
+        return;
+      }
       const info = await window.electronAPI?.getActivationInfo?.();
       if (info) setActivationInfo(info);
     } catch {
@@ -66,6 +89,25 @@ export default function ParametersPage() {
       addToast(e.message || t('parameters.diagFailed'), 'error');
     } finally {
       setDiagLoading(false);
+    }
+  }
+
+  async function loadDeliveryCompanies() {
+    try {
+      const companies = await api.getDeliveryCompanies();
+      setDeliveryCompanies(companies);
+    } catch (_) {
+      // Settings should still load if this list fails.
+    }
+  }
+
+  async function loadDocumentTypes() {
+    try {
+      const catalog = await api.getDocumentTypes();
+      setDocumentCatalog(catalog);
+      setDocumentTypeCategoryKey((current) => current || catalog.categories?.[0]?.key || '');
+    } catch (_) {
+      // Settings should still load if this list fails.
     }
   }
 
@@ -149,25 +191,27 @@ export default function ParametersPage() {
 
   async function handleChangePassword(e) {
     if (e?.preventDefault) e.preventDefault();
-    if (!pwCurrent || !pwNew || !pwConfirm) {
+    const nextPassword = pwNew.trim();
+    const confirmPassword = pwConfirm.trim();
+    if (!pwCurrent || !nextPassword || !confirmPassword) {
       addToast(t('parameters.pwAllRequired'), 'error');
       return;
     }
-    if (pwNew.length < 6) {
+    if (nextPassword.length < 6) {
       addToast(t('parameters.pwTooShort'), 'error');
       return;
     }
-    if (pwNew !== pwConfirm) {
+    if (nextPassword !== confirmPassword) {
       addToast(t('parameters.pwMismatch'), 'error');
       return;
     }
-    if (pwNew === pwCurrent) {
+    if (nextPassword === pwCurrent) {
       addToast(t('parameters.pwSame'), 'error');
       return;
     }
     setPwBusy(true);
     try {
-      await api.changePassword(pwCurrent, pwNew);
+      await api.changePassword(pwCurrent, nextPassword);
       setPwCurrent(''); setPwNew(''); setPwConfirm('');
       addToast(t('parameters.pwChanged'), 'success');
     } catch (err) {
@@ -178,9 +222,21 @@ export default function ParametersPage() {
   }
 
   async function handleSaveConfig() {
+    const prepared = prepareServerBaseUrl(serverUrl);
+    if (!prepared.ok) {
+      addToast(
+        prepared.reason === 'scheme'
+          ? t('connectionGate.errorUrlScheme')
+          : t('connectionGate.errorUrlInvalid'),
+        'error'
+      );
+      return;
+    }
+
     setSavingConfig(true);
     try {
-      setServerBaseUrl(serverUrl);
+      setServerBaseUrl(prepared.normalized);
+      setServerUrlState(prepared.normalized);
       addToast(t('parameters.configSaved'), 'success');
     } finally {
       setSavingConfig(false);
@@ -191,13 +247,24 @@ export default function ParametersPage() {
     if (!activationInfo.machineId) return;
     try {
       await navigator.clipboard.writeText(activationInfo.machineId);
-      addToast(t('parameters.copySuccess'), 'success');
+      addToast(t('parameters.copyDeviceSuccess'), 'success');
+    } catch {
+      addToast(t('parameters.copyFailed'), 'error');
+    }
+  }
+
+  async function handleCopyActivationKey() {
+    if (!activationInfo.activationKey) return;
+    try {
+      await navigator.clipboard.writeText(activationInfo.activationKey);
+      addToast(t('parameters.copyKeySuccess'), 'success');
     } catch {
       addToast(t('parameters.copyFailed'), 'error');
     }
   }
 
   async function handleActivate() {
+    if (clientInstallMode) return;
     const key = activationKey.trim().toUpperCase();
     if (!key) {
       addToast(t('parameters.activationKeyRequired'), 'error');
@@ -218,6 +285,103 @@ export default function ParametersPage() {
       addToast(t('parameters.activationFailed'), 'error');
     } finally {
       setActivating(false);
+    }
+  }
+
+  async function handleSaveDeliveryCompany() {
+    if (!deliveryCompanyName.trim()) {
+      addToast(t('parameters.deliveryCompanyRequired', 'Delivery company name is required'), 'error');
+      return;
+    }
+    setDeliveryBusy(true);
+    try {
+      if (editingDeliveryCompanyId) {
+        await api.updateDeliveryCompany(editingDeliveryCompanyId, { name: deliveryCompanyName });
+        addToast(t('parameters.deliveryCompanyUpdated', 'Delivery company updated'), 'success');
+      } else {
+        await api.createDeliveryCompany({ name: deliveryCompanyName });
+        addToast(t('parameters.deliveryCompanyCreated', 'Delivery company added'), 'success');
+      }
+      setDeliveryCompanyName('');
+      setEditingDeliveryCompanyId(null);
+      await loadDeliveryCompanies();
+    } catch (error) {
+      addToast(error.message || t('common.saveFailed', 'Save failed'), 'error');
+    } finally {
+      setDeliveryBusy(false);
+    }
+  }
+
+  async function handleDeleteDeliveryCompany(company) {
+    if (!window.confirm(t('parameters.deleteDeliveryCompanyConfirm', { name: company.name }))) return;
+    setDeliveryBusy(true);
+    try {
+      await api.deleteDeliveryCompany(company.id);
+      addToast(t('parameters.deliveryCompanyDeleted', 'Delivery company deleted'), 'success');
+      if (editingDeliveryCompanyId === company.id) {
+        setEditingDeliveryCompanyId(null);
+        setDeliveryCompanyName('');
+      }
+      await loadDeliveryCompanies();
+    } catch (error) {
+      addToast(error.message, 'error');
+    } finally {
+      setDeliveryBusy(false);
+    }
+  }
+
+  async function handleSaveDocumentType() {
+    if (!documentTypeCategoryKey) {
+      addToast(t('parameters.documentTypeCategoryRequired', 'Choose a document category'), 'error');
+      return;
+    }
+    if (!documentTypeName.trim()) {
+      addToast(t('parameters.documentTypeNameRequired', 'Document name is required'), 'error');
+      return;
+    }
+
+    setDocumentTypeBusy(true);
+    try {
+      if (editingDocumentTypeId) {
+        await api.updateDocumentType(editingDocumentTypeId, {
+          category_key: documentTypeCategoryKey,
+          name: documentTypeName,
+        });
+        addToast(t('parameters.documentTypeUpdated', 'Document updated'), 'success');
+      } else {
+        await api.createDocumentType({
+          category_key: documentTypeCategoryKey,
+          name: documentTypeName,
+        });
+        addToast(t('parameters.documentTypeCreated', 'Document added'), 'success');
+      }
+      setDocumentTypeName('');
+      setEditingDocumentTypeId(null);
+      await loadDocumentTypes();
+    } catch (error) {
+      addToast(error.message || t('common.saveFailed', 'Save failed'), 'error');
+    } finally {
+      setDocumentTypeBusy(false);
+    }
+  }
+
+  async function handleDeleteDocumentType(item) {
+    if (!window.confirm(t('parameters.deleteDocumentTypeConfirm', { name: item.name, defaultValue: `Delete "${item.name}"?` }))) {
+      return;
+    }
+    setDocumentTypeBusy(true);
+    try {
+      await api.deleteDocumentType(item.id);
+      addToast(t('parameters.documentTypeDeleted', 'Document deleted'), 'success');
+      if (editingDocumentTypeId === item.id) {
+        setEditingDocumentTypeId(null);
+        setDocumentTypeName('');
+      }
+      await loadDocumentTypes();
+    } catch (error) {
+      addToast(error.message, 'error');
+    } finally {
+      setDocumentTypeBusy(false);
     }
   }
 
@@ -265,6 +429,36 @@ export default function ParametersPage() {
                 })}
               </div>
               <div className="form-hint">{t('parameters.languageHint')}</div>
+            </div>
+          </div>
+
+          <div className="card parameters-card">
+            <div className="card-header">
+              <div>
+                <div className="card-title">{t('parameters.themeTitle', 'Theme')}</div>
+                <div className="card-subtitle">{t('parameters.themeSubtitle', 'Choose how the workspace looks on this device')}</div>
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">{t('parameters.themeLabel', 'Theme mode')}</label>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {['light', 'dark'].map((theme) => {
+                  const active = (user?.theme_preference || 'light') === theme;
+                  return (
+                    <button
+                      key={theme}
+                      type="button"
+                      className={`btn ${active ? 'btn-primary' : 'btn-ghost'}`}
+                      style={{ minWidth: 110, justifyContent: 'center' }}
+                      onClick={() => updateTheme(theme)}
+                    >
+                      {theme === 'light' ? t('parameters.themeLight', 'Light') : t('parameters.themeDark', 'Dark')}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="form-hint">{t('parameters.themeHint', 'Your selection is restored automatically the next time you open the app.')}</div>
             </div>
           </div>
 
@@ -365,7 +559,7 @@ export default function ParametersPage() {
             <div className="card-header">
               <div>
                 <div className="card-title">{t('parameters.activationTitle')}</div>
-                <div className="card-subtitle">{t('parameters.activationSubtitle')}</div>
+                <div className="card-subtitle">{clientInstallMode ? t('parameters.activationServerManaged') : t('parameters.activationSubtitle')}</div>
               </div>
               <span className={`badge ${activationInfo.isActivated ? 'badge-validated' : 'badge-returned'}`}>
                 {activationInfo.isActivated ? t('parameters.activated') : t('parameters.notActivated')}
@@ -374,24 +568,46 @@ export default function ParametersPage() {
 
             {!activationInfo.isActivated && (
               <div className="parameters-trial-banner">
-                {activationInfo.isTrialActive
+                {clientInstallMode
+                  ? (activationInfo.isTrialActive
+                    ? t('parameters.trialActive', { days: activationInfo.remainingTrialDays, total: activationInfo.trialDurationDays })
+                    : t('parameters.activationServerExpired'))
+                  : activationInfo.isTrialActive
                   ? t('parameters.trialActive', { days: activationInfo.remainingTrialDays, total: activationInfo.trialDurationDays })
                   : t('parameters.trialExpired')}
               </div>
             )}
 
-            {!activationInfo.isActivated && (
-              <>
-                <div className="form-group">
-                  <label className="form-label">{t('parameters.activationId')}</label>
-                  <div className="parameters-inline-row">
-                    <input className="input" value={activationInfo.machineId} readOnly placeholder={t('parameters.activationId')} />
-                    <button className="btn btn-ghost" onClick={handleCopyActivationId} type="button">
-                      {t('parameters.copyId')}
-                    </button>
-                  </div>
+            {activationInfo.machineId && (
+              <div className="form-group">
+                <label className="form-label">{t('parameters.deviceId')}</label>
+                <div className="parameters-inline-row">
+                  <input className="input parameters-code-input" value={activationInfo.machineId} readOnly placeholder={t('parameters.deviceId')} />
+                  <button className="btn btn-ghost" onClick={handleCopyActivationId} type="button">
+                    {t('parameters.copyDeviceId')}
+                  </button>
                 </div>
+              </div>
+            )}
 
+            {activationInfo.activationKey ? (
+              <div className="form-group">
+                <label className="form-label">{t('parameters.activationKey')}</label>
+                <div className="parameters-inline-row">
+                  <input className="input parameters-code-input" value={activationInfo.activationKey} readOnly placeholder={t('parameters.activationKey')} />
+                  <button className="btn btn-ghost" onClick={handleCopyActivationKey} type="button">
+                    {t('parameters.copyActivationKey')}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {clientInstallMode ? (
+              <>
+                <div className="form-hint">{t('parameters.activationClientHint')}</div>
+              </>
+            ) : !activationInfo.activationKey && (
+              <>
                 <div className="form-group">
                   <label className="form-label">{t('parameters.activationKey')}</label>
                   <input
@@ -408,9 +624,165 @@ export default function ParametersPage() {
                     {activating ? t('common.saving') : t('parameters.activate')}
                   </button>
                 </div>
-                </>
+              </>
             )}
           </div>
+
+          <div className="card parameters-card">
+            <div className="card-header">
+              <div>
+                <div className="card-title">{t('parameters.documentCatalogTitle', 'Document Catalog')}</div>
+                <div className="card-subtitle">{t('parameters.documentCatalogSubtitle', 'Editable by everyone. These names are used when adding original documents to a task.')}</div>
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">{t('parameters.documentTypeCategory', 'Category')}</label>
+              <select
+                className="input"
+                value={documentTypeCategoryKey}
+                onChange={(event) => setDocumentTypeCategoryKey(event.target.value)}
+              >
+                <option value="">{t('parameters.documentTypeCategoryPlaceholder', 'Choose a category')}</option>
+                {documentCatalog.categories.map((category) => (
+                  <option key={category.key} value={category.key}>{category.label}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">{t('parameters.documentTypeName', 'Document name')}</label>
+              <div className="parameters-inline-row">
+                <input
+                  className="input"
+                  value={documentTypeName}
+                  onChange={(event) => setDocumentTypeName(event.target.value)}
+                  placeholder={t('parameters.documentTypeNamePlaceholder', 'Ex: Acte de naissance')}
+                />
+                <button className="btn btn-primary" type="button" onClick={handleSaveDocumentType} disabled={documentTypeBusy}>
+                  {documentTypeBusy ? t('common.saving') : editingDocumentTypeId ? t('common.save') : t('common.add', 'Add')}
+                </button>
+              </div>
+              {editingDocumentTypeId ? (
+                <div className="parameters-actions" style={{ justifyContent: 'flex-start', marginTop: 10 }}>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    type="button"
+                    onClick={() => {
+                      setEditingDocumentTypeId(null);
+                      setDocumentTypeName('');
+                    }}
+                  >
+                    {t('common.cancel')}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="document-catalog-groups">
+              {documentCatalog.categories.map((category) => {
+                const items = documentTypesByCategory.get(category.key) || [];
+                return (
+                  <div key={category.key} className="document-catalog-group">
+                    <div className="document-catalog-group-head">
+                      <strong>{category.label}</strong>
+                      <span>{items.length}</span>
+                    </div>
+
+                    {items.length === 0 ? (
+                      <div className="document-catalog-empty">{t('parameters.noDocumentTypesInCategory', 'No documents in this category yet')}</div>
+                    ) : items.map((item) => (
+                      <div key={item.id} className="data-panel document-catalog-item">
+                        <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{item.name}</div>
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <button
+                            className="btn btn-ghost btn-sm"
+                            type="button"
+                            onClick={() => {
+                              setEditingDocumentTypeId(item.id);
+                              setDocumentTypeCategoryKey(item.category_key);
+                              setDocumentTypeName(item.name);
+                            }}
+                          >
+                            {t('common.edit')}
+                          </button>
+                          <button
+                            className="btn btn-ghost btn-sm"
+                            type="button"
+                            style={{ color: 'var(--red)' }}
+                            onClick={() => handleDeleteDocumentType(item)}
+                          >
+                            {t('common.delete')}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {isStrictAdmin && (
+            <div className="card parameters-card">
+              <div className="card-header">
+                <div>
+                  <div className="card-title">{t('parameters.deliveryCompaniesTitle', 'Delivery Companies')}</div>
+                  <div className="card-subtitle">{t('parameters.deliveryCompaniesSubtitle', 'Manage the companies used during completed-task delivery.')}</div>
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">{t('parameters.deliveryCompanyName', 'Company name')}</label>
+                <div className="parameters-inline-row">
+                  <input
+                    className="input"
+                    value={deliveryCompanyName}
+                    onChange={(event) => setDeliveryCompanyName(event.target.value)}
+                    placeholder={t('parameters.deliveryCompanyName', 'Company name')}
+                  />
+                  <button className="btn btn-primary" type="button" onClick={handleSaveDeliveryCompany} disabled={deliveryBusy}>
+                    {deliveryBusy ? t('common.saving') : editingDeliveryCompanyId ? t('common.save') : t('common.add', 'Add')}
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {deliveryCompanies.length === 0 ? (
+                  <div className="empty-state" style={{ minHeight: 120 }}>
+                    <p>{t('parameters.noDeliveryCompanies', 'No delivery companies configured yet')}</p>
+                  </div>
+                ) : deliveryCompanies.map((company) => (
+                  <div key={company.id} className="data-panel" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                    <div>
+                      <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{company.name}</div>
+                      <div style={{ fontSize: 12, color: 'var(--text-3)' }}>{new Date(company.created_at).toLocaleDateString()}</div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        type="button"
+                        onClick={() => {
+                          setEditingDeliveryCompanyId(company.id);
+                          setDeliveryCompanyName(company.name);
+                        }}
+                      >
+                        {t('common.edit')}
+                      </button>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        type="button"
+                        style={{ color: 'var(--red)' }}
+                        onClick={() => handleDeleteDeliveryCompany(company)}
+                      >
+                        {t('common.delete')}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {isStrictAdmin && (
             <div className="card parameters-card">
@@ -432,7 +804,7 @@ export default function ParametersPage() {
               {diag && (
                 <div className="form-group" style={{ marginBottom: 16 }}>
                   <label className="form-label">{t('parameters.diagnostics')}</label>
-                  <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, padding: 12, fontSize: 13, color: '#334155' }}>
+                  <div style={{ background: 'var(--bg-2)', border: '1px solid var(--border)', borderRadius: 8, padding: 12, fontSize: 13, color: 'var(--text-2)' }}>
                     <div><strong>{t('parameters.mode')}:</strong> {diag.server.mode}</div>
                     <div><strong>{t('parameters.host')}:</strong> {diag.server.hostname} ({diag.server.platform}/{diag.server.arch})</div>
                     <div><strong>{t('parameters.uptime')}:</strong> {Math.floor(diag.server.uptimeSeconds / 60)} min</div>
