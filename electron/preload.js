@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Open system file-picker dialog
   openFile: (filters) => ipcRenderer.invoke('dialog:openFile', filters),
 
-  // Open a file in the system's default app (Word, LibreOffice, Preview…)
+  // Open a file in an available desktop editor/viewer
   openInWord: (absPath) => ipcRenderer.invoke('shell:openFile', absPath),
 
   // Open a folder in Explorer / Finder
@@ -34,4 +34,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getActivationInfo: () => ipcRenderer.invoke('activation:get-info'),
   validateActivationKey: (key) => ipcRenderer.invoke('activation:validate-key', key),
   getRuntimeInfo: () => ipcRenderer.invoke('app:get-runtime-info'),
+  setInstallMode: (mode) => ipcRenderer.invoke('install-mode:set', mode),
+  logRenderer: (level, scope, payload) => ipcRenderer.send('renderer:log', { level, scope, payload }),
 });

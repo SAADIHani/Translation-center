@@ -1,4 +1,5 @@
 import { getApiBaseUrl, getInstallSecret } from './utils/serverConfig';
+import { debugLog, serializeError } from './utils/debugLog';
 
 function getToken() {
   return localStorage.getItem('tc_token');
@@ -16,8 +17,19 @@ function buildHeaders(extra = {}) {
 async function request(method, path, body, isFormData = false) {
   const headers = buildHeaders();
   if (body && !isFormData) headers['Content-Type'] = 'application/json';
+  const url = `${getApiBaseUrl()}${path}`;
 
-  const res = await fetch(`${getApiBaseUrl()}${path}`, {
+  if (path === '/auth/me' || path === '/activation-info') {
+    debugLog('info', 'api:request', {
+      method,
+      path,
+      url,
+      hasToken: Boolean(getToken()),
+      hasInstallSecret: Boolean(getInstallSecret()),
+    });
+  }
+
+  const res = await fetch(url, {
     method,
     headers,
     body: body ? (isFormData ? body : JSON.stringify(body)) : undefined,
@@ -28,6 +40,13 @@ async function request(method, path, body, isFormData = false) {
     const e = new Error(err.message || err.error || 'Request failed');
     e.code = err.error;
     e.status = res.status;
+    debugLog('warn', 'api:response', {
+      method,
+      path,
+      url,
+      status: res.status,
+      error: err,
+    });
     // If the install secret no longer matches the server (rotated, or this
     // client was pointed at a different server), force the connection wizard
     // to reappear so the user can re-enter it.
@@ -40,6 +59,15 @@ async function request(method, path, body, isFormData = false) {
       setTimeout(() => { try { window.location.reload(); } catch {} }, 50);
     }
     throw e;
+  }
+
+  if (path === '/auth/me' || path === '/activation-info') {
+    debugLog('info', 'api:response', {
+      method,
+      path,
+      url,
+      status: res.status,
+    });
   }
   return res.json();
 }
@@ -148,14 +176,44 @@ export const api = {
 
 export async function apiFetch(path, options = {}) {
   const headers = { ...buildHeaders(), ...(options.headers || {}) };
-  return fetch(`${getApiBaseUrl()}${path}`, { ...options, headers });
+  const url = `${getApiBaseUrl()}${path}`;
+  debugLog('info', 'api:fetch', {
+    path,
+    url,
+    method: options.method || 'GET',
+  });
+  return fetch(url, { ...options, headers });
 }
 
 // Health check that does not require auth or install secret. Used by the
 // connection wizard to validate the server URL before asking for the secret.
 export async function pingServer(baseUrl) {
   const url = (baseUrl || '').replace(/\/+$/, '');
-  const res = await fetch(`${url}/api/health`, { method: 'GET' });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const healthUrl = `${url}/api/health`;
+  debugLog('info', 'api:ping-server', {
+    healthUrl,
+  });
+  try {
+    const res = await fetch(healthUrl, { method: 'GET' });
+    if (!res.ok) {
+      debugLog('warn', 'api:ping-server', {
+        healthUrl,
+        status: res.status,
+      });
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const body = await res.json();
+    debugLog('info', 'api:ping-server', {
+      healthUrl,
+      status: res.status,
+      body,
+    });
+    return body;
+  } catch (error) {
+    debugLog('error', 'api:ping-server', {
+      healthUrl,
+      error: serializeError(error),
+    });
+    throw error;
+  }
 }

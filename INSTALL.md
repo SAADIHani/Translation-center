@@ -11,6 +11,7 @@ Audience: the IT person or office administrator installing and maintaining the a
 - A **fixed local IP** for the server PC (set a DHCP reservation in the router, or assign a static IP). The clients will point to this IP.
 - TCP port **3001** free on the server PC.
 - Antivirus / endpoint protection that won't quarantine the bundled `TranslationCenterDesktop.exe`.
+- Build the Windows installer on a **Windows** machine. Building it on macOS or Linux can package the wrong `better-sqlite3` native binary and trigger a startup error mentioning `better_sqlite3.node`.
 
 ---
 
@@ -20,11 +21,12 @@ The installer asks how this PC should be set up:
 
 | Mode | When to pick it |
 |------|-----------------|
-| **Server only** | The dedicated office PC that hosts the database. No one uses its UI. Auto-starts at boot. **Requires admin rights.** |
-| **Client only** | Every reception, translator, senior PC. Connects to the server PC over LAN. Does **not** require admin rights. |
-| **Both** | Single-PC office: one machine acts as server *and* shows the UI. **Requires admin rights.** |
+| **Server app** | The main office PC. Runs Translation Center normally with both frontend and backend on the same machine. On Windows it also installs the background service. **Requires admin rights on Windows.** |
+| **Frontend only** | Every reception, translator, senior PC. Shows only the desktop interface and connects to the server app over LAN. Does **not** require admin rights. |
 
-If the installer is not run as Administrator and you pick Server or Both, it will block you with a clear message. Cancel, then right-click the installer → **Run as administrator**.
+If the installer is not run as Administrator and you pick **Server app** on Windows, it will block you with a clear message. Cancel, then right-click the installer → **Run as administrator**.
+
+On **macOS**, the `.dmg` itself does not show this choice. Translation Center now asks for **Frontend only / Server app** on the **first launch** and remembers that selection for future launches.
 
 ---
 
@@ -34,8 +36,8 @@ If the installer is not run as Administrator and you pick Server or Both, it wil
 
 1. Right-click `TranslationCenterDesktop-Setup-X.Y.Z.exe` → **Run as administrator**.
 2. Choose install location (default is fine).
-3. On the **Setup Mode** page, select **Server only** (or **Both** if you want to also use this PC as a workstation).
-4. Finish the installer. The Windows Service `TranslationCenterService` is registered, forced to **Automatic** startup, configured to auto-restart after failure, the firewall rule is added (TCP 3001, private + domain profiles only), and the service is started immediately in the background.
+3. On the **Setup Mode** page, select **Server app**.
+4. Finish the installer. The desktop app is installed normally. On Windows, the installer also registers the `TranslationCenterService`, forces it to **Automatic** startup, configures auto-restart after failure, adds the firewall rule (TCP 3001, private + domain profiles only), and starts the service immediately in the background.
 5. Note the server IP:
    ```
    ipconfig
@@ -57,12 +59,12 @@ If the installer is not run as Administrator and you pick Server or Both, it wil
    curl http://localhost:3001/api/health
    ```
    Expected: `{"ok":true,"service":"translation-center","mode":"service"}`
-8. Reboot test: after Windows starts, the server should already be running before opening the desktop app. If you install in **Both** mode, the desktop UI connects to the local Windows service and does not launch a second backend process.
+8. Reboot test: after Windows starts, the server should already be running before opening the desktop app. The same main PC can still be used normally as a workstation because the full Translation Center app opens there too.
 
 ### 3.2 On each client PC
 
 1. Run the same installer (no admin rights needed for Client-only).
-2. On the **Setup Mode** page, select **Client only**. Finish.
+2. On the **Setup Mode** page, select **Frontend only**. Finish.
 3. Launch **Translation Center Desktop**. The first-run **Connect** wizard appears:
    - **Server URL**: `http://<server-ip>:3001` (e.g. `http://192.168.1.50:3001`)
    - Click **Connect**. The wizard pings `/api/health`.
@@ -70,9 +72,9 @@ If the installer is not run as Administrator and you pick Server or Both, it wil
    - Click **Continue**.
 4. The login screen appears. Log in with credentials created on the server.
 
-### 3.3 Single-PC office (Both)
+### 3.3 Single-PC office
 
-Same as Server, but also pick **Both**. The desktop icon launches the UI which auto-detects the local server (no wizard).
+Use **Server app** on the main computer. The desktop icon launches the normal Translation Center workspace on that same machine, while other office computers use **Frontend only** and connect to it.
 
 ---
 

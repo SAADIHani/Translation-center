@@ -5,6 +5,7 @@ import { api, apiFetch } from '../api';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { summarizeTranslationPairs } from '../utils/translationPairs';
+import { debugLog, serializeError } from '../utils/debugLog';
 
 function getExt(fileName) {
   return (fileName || '').split('.').pop().toLowerCase();
@@ -52,6 +53,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
   const [translationStatus, setTranslationStatus] = useState('idle'); // idle | preparing | opening | watching
   const [translationLastSaved, setTranslationLastSaved] = useState(null);
   const watchHandlersRef = useRef(new Map());
+  const translationLocalCopyRef = useRef(null);
 
   const isElectron = !!window.electronAPI;
   const hasOriginalFiles = originalFiles.length > 0;
@@ -60,10 +62,19 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
   useEffect(() => {
     if (!isElectron) return undefined;
 
-    const cleanup = window.electronAPI.onFileChanged(({ taskId: watchKey }) => {
+    const cleanup = window.electronAPI.onFileChanged(({ taskId: watchKey, absPath, eventType }) => {
+      debugLog('info', 'editor:file-changed', {
+        watchKey,
+        absPath,
+        eventType,
+      });
       const handler = watchHandlersRef.current.get(String(watchKey));
       if (handler) {
         Promise.resolve(handler()).catch((error) => {
+          debugLog('error', 'editor:file-sync-handler', {
+            watchKey,
+            error: serializeError(error),
+          });
           addToast(`Sync error: ${error.message}`, 'error');
         });
       }
@@ -84,6 +95,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
   useEffect(() => {
     setTranslationStatus('idle');
     setTranslationLastSaved(null);
+    translationLocalCopyRef.current = null;
   }, [task.id]);
 
   const saveClientBytes = useCallback(async ({ workspaceId, fileName, bytes }) => {
@@ -124,9 +136,19 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     const workspaceId = options.workspaceId ?? task.id;
     const fileName = options.fileName ?? file?.file_name;
     const existingLocalFile = await getLocalClientFile({ workspaceId, fileName });
-    if (existingLocalFile) return existingLocalFile;
-    return cacheServerFile(file, { workspaceId, fileName });
+    if (existingLocalFile) {
+      return { ...existingLocalFile, source: 'local-cache' };
+    }
+    const downloaded = await cacheServerFile(file, { workspaceId, fileName });
+    return { ...downloaded, source: 'server-download' };
   }, [cacheServerFile, getLocalClientFile, task.id]);
+
+  const refreshLocalServerFile = useCallback(async (file, options = {}) => (
+    cacheServerFile(file, {
+      workspaceId: options.workspaceId ?? task.id,
+      fileName: options.fileName ?? file?.file_name,
+    })
+  ), [cacheServerFile, task.id]);
 
   const startWatching = useCallback(async ({
     watchKey,
@@ -140,7 +162,17 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     const normalizedKey = String(watchKey);
     const watchResult = await window.electronAPI.watchFile(normalizedKey, absPath);
     if (watchResult?.error) throw new Error(watchResult.error);
+    debugLog('info', 'editor:file-watch-start', {
+      watchKey: normalizedKey,
+      absPath,
+      fileName,
+    });
     watchHandlersRef.current.set(normalizedKey, async () => {
+      debugLog('info', 'editor:file-watch-trigger', {
+        watchKey: normalizedKey,
+        absPath,
+        fileName,
+      });
       const localFile = await window.electronAPI.readClientFile(absPath);
       if (!localFile?.ok) throw new Error(localFile?.error || 'Could not read the saved Word file');
 
@@ -160,6 +192,11 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
 
   const syncLocalTranslationCopy = useCallback(async (absPath, fileName) => {
     if (!isElectron || !absPath) return false;
+    debugLog('info', 'editor:sync-local-translation:start', {
+      absPath,
+      fileName,
+      taskId: task.id,
+    });
     const localFile = await window.electronAPI.readClientFile(absPath);
     if (!localFile?.ok) throw new Error(localFile?.error || 'Could not read the local translation file');
 
@@ -173,13 +210,43 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     fd.append('file', uploadFile);
     await api.uploadTranslation(task.id, fd);
     await onRefresh();
+    debugLog('info', 'editor:sync-local-translation:success', {
+      absPath,
+      fileName: fileName || localFile.fileName,
+      taskId: task.id,
+    });
     return true;
   }, [isElectron, onRefresh, task.id]);
 
-  // ── Open in Word ─────────────────────────────────────────────────────────
+  const syncRememberedTranslationCopy = useCallback(async (fallbackFileName) => {
+    if (!isElectron) return false;
+
+    const remembered = translationLocalCopyRef.current;
+    const localCopy = remembered?.absPath
+      ? remembered
+      : await getLocalClientFile({
+          workspaceId: task.id,
+          fileName: fallbackFileName,
+        });
+
+    if (!localCopy?.absPath) {
+      debugLog('info', 'editor:sync-local-translation:skipped', {
+        reason: 'no-local-copy',
+        fallbackFileName,
+        taskId: task.id,
+      });
+      return false;
+    }
+
+    translationLocalCopyRef.current = localCopy;
+    await syncLocalTranslationCopy(localCopy.absPath, localCopy.fileName || fallbackFileName);
+    return true;
+  }, [getLocalClientFile, isElectron, syncLocalTranslationCopy, task.id]);
+
+  // ── Open in desktop editor ───────────────────────────────────────────────
   async function handleOpenInWord() {
     if (!isElectron) {
-      addToast('Open in Word only works in the desktop app', 'error');
+      addToast('Opening the translation file only works in the desktop app', 'error');
       return;
     }
     setTranslationStatus('preparing');
@@ -191,12 +258,18 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
         file_path: prepared.filePath,
         file_name: prepared.fileName || `${task.client_name || 'translation'}.docx`,
       });
+      translationLocalCopyRef.current = localCopy;
+      debugLog('info', 'editor:open-translation:local-copy', {
+        source: localCopy.source || 'unknown',
+        absPath: localCopy.absPath,
+        fileName: localCopy.fileName,
+      });
 
       setTranslationStatus('opening');
       const result = await window.electronAPI.openInWord(localCopy.absPath);
       if (result?.error) throw new Error(result.error);
 
-      addToast('Translation file opened in Word', 'success');
+      addToast('Translation file opened', 'success');
       await onRefresh();
       await startWatching({
         watchKey: translationWatchKey,
@@ -213,6 +286,9 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
         },
       });
     } catch (err) {
+      debugLog('error', 'editor:open-translation:error', {
+        error: serializeError(err),
+      });
       addToast(err.message, 'error');
       setTranslationStatus('idle');
     }
@@ -255,28 +331,20 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
 
     try {
       if (isElectron) {
-        const localCopy = await getLocalClientFile({
-          workspaceId: task.id,
-          fileName: translatedFile.file_name,
-        });
-
-        if (localCopy?.absPath) {
-          try {
-            await syncLocalTranslationCopy(localCopy.absPath, localCopy.fileName || translatedFile.file_name);
+        try {
+          const synced = await syncRememberedTranslationCopy(translatedFile.file_name);
+          if (synced) {
             setTranslationLastSaved(new Date());
-          } catch (syncError) {
-            addToast(`Sync warning: ${syncError.message}`, 'error');
+            debugLog('info', 'editor:download-translation:pre-sync', {
+              taskId: task.id,
+              fileName: translatedFile.file_name,
+            });
           }
-
-          const localFile = await window.electronAPI.readClientFile(localCopy.absPath);
-          if (localFile?.ok) {
-            const blob = new Blob(
-              [ipcBytesToBlobPart(localFile.bytes)],
-              { type: 'application/octet-stream' },
-            );
-            triggerBlobDownload(blob, translatedFile.file_name || localFile.fileName);
-            return;
-          }
+        } catch (syncError) {
+          debugLog('error', 'editor:download-translation:pre-sync-error', {
+            error: serializeError(syncError),
+          });
+          addToast(`Sync warning: ${syncError.message}`, 'error');
         }
       }
 
@@ -302,12 +370,12 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     : translatedFile
       ? 'The translation file is ready on the server.'
       : hasOriginalFiles
-        ? 'A working Word file will be created for this task.'
+        ? 'A working translation file will be created for this task.'
         : 'Upload originals before creating a translation file.';
 
   const translationHelpCopy = originalFiles.length > 1
-    ? 'This task has multiple originals. Keep them separate below and work inside one translation Word file.'
-    : 'Open the task translation file in Word and save there. The app uploads each save back to the server.';
+    ? 'This task has multiple originals. Keep them separate below and work inside one translation file.'
+    : 'Open the task translation file in your document editor and save there. The app uploads each save back to the server.';
 
   return (
     <div className="editor-command-stack">
@@ -415,7 +483,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
 
       <div className="editor-workflow-note">
         <strong>How this page works</strong>
-        <span>The originals stay separate, while the task uses one translation Word file named after the client. Keep the desktop app running while saving in Word so each save can sync back to the server.</span>
+        <span>The originals stay separate, while the task uses one translation file named after the client. Keep the desktop app running while saving in your document editor so each save can sync back to the server.</span>
       </div>
     </div>
   );
@@ -505,7 +573,7 @@ export default function EditorPage() {
             <div>
               <p className="editor-command-kicker">Translation command desk</p>
               <h2>Work on the files without exposing server folders</h2>
-              <span>Only actions and sync status are shown here. The client downloads a safe local copy before opening Word.</span>
+              <span>Only actions and sync status are shown here. The client downloads a safe local copy before opening the document editor.</span>
             </div>
             <div className="editor-task-badge">{task.status?.replace(/_/g, ' ') || 'task'}</div>
           </div>

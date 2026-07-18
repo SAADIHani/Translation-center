@@ -1,3 +1,5 @@
+import { debugLog } from './debugLog';
+
 const STORAGE_KEY = 'tc_serverBaseUrl';
 const SECRET_KEY = 'tc_installSecret';
 const DEFAULT_REMOTE_PORT = '3001';
@@ -62,8 +64,15 @@ export async function loadRuntimeInfo() {
   if (runtimeInfoCache !== null) return runtimeInfoCache;
   try {
     runtimeInfoCache = await window.electronAPI?.getRuntimeInfo?.() || null;
+    debugLog('info', 'server-config:runtime-info', {
+      runtimeInfo: runtimeInfoCache,
+    });
   } catch {
     runtimeInfoCache = null;
+    debugLog('warn', 'server-config:runtime-info', {
+      runtimeInfo: null,
+      reason: 'electronAPI-getRuntimeInfo-failed',
+    });
   }
   return runtimeInfoCache;
 }
@@ -79,7 +88,6 @@ export function getRuntimeInstallMode() {
 export function isClientInstallRuntime() {
   return Boolean(
     runtimeInfoCache?.isPackaged &&
-    runtimeInfoCache?.platform === 'win32' &&
     getRuntimeInstallMode() === 'client'
   );
 }
@@ -99,6 +107,10 @@ export function getStoredServerBaseUrl() {
 export function prepareServerBaseUrl(url) {
   const raw = stripTrailingSlash(url);
   if (!raw) {
+    debugLog('warn', 'server-config:prepare-url', {
+      input: url,
+      outcome: 'empty',
+    });
     return { ok: false, reason: 'empty', normalized: '', forcedHttp: false, autoPrefixed: false, host: '' };
   }
 
@@ -109,10 +121,21 @@ export function prepareServerBaseUrl(url) {
   try {
     parsed = new URL(candidate);
   } catch {
+    debugLog('warn', 'server-config:prepare-url', {
+      input: url,
+      candidate,
+      outcome: 'invalid',
+    });
     return { ok: false, reason: 'invalid', normalized: '', forcedHttp: false, autoPrefixed, host: '' };
   }
 
   if (!['http:', 'https:'].includes(parsed.protocol)) {
+    debugLog('warn', 'server-config:prepare-url', {
+      input: url,
+      candidate,
+      outcome: 'unsupported-scheme',
+      protocol: parsed.protocol,
+    });
     return { ok: false, reason: 'scheme', normalized: '', forcedHttp: false, autoPrefixed, host: parsed.hostname };
   }
 
@@ -123,7 +146,7 @@ export function prepareServerBaseUrl(url) {
   parsed.search = '';
   parsed.hash = '';
 
-  return {
+  const result = {
     ok: true,
     reason: '',
     normalized: stripTrailingSlash(parsed.toString()),
@@ -131,6 +154,14 @@ export function prepareServerBaseUrl(url) {
     autoPrefixed,
     host: parsed.hostname,
   };
+
+  debugLog('info', 'server-config:prepare-url', {
+    input: url,
+    candidate,
+    result,
+  });
+
+  return result;
 }
 
 export function normalizeServerBaseUrl(url) {
@@ -160,6 +191,9 @@ export function setServerBaseUrl(url) {
   const prepared = prepareServerBaseUrl(url);
   if (!prepared.ok) return;
   localStorage.setItem(STORAGE_KEY, prepared.normalized);
+  debugLog('info', 'server-config:set-base-url', {
+    saved: prepared.normalized,
+  });
 }
 
 export function getInstallSecret() {

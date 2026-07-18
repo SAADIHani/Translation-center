@@ -169,15 +169,16 @@ L'administrateur peut consulter et résoudre ces alertes depuis le tableau de bo
 
 ## 11. Installation & déploiement
 
-L'application s'installe de **trois façons** au choix, sur chaque PC :
+L'application s'installe de **deux façons** au choix, sur chaque PC :
 
 | Mode | Pour qui | Rôle du PC |
 |------|----------|------------|
-| **Serveur seul** | Le PC central du bureau | Héberge la base de données. Démarre tout seul à l'allumage. Pas d'interface utilisateur. |
-| **Client seul** | Postes réception, traducteurs, seniors | Affiche l'interface et se connecte au PC serveur via le réseau local. |
-| **Les deux** | Petit bureau avec un seul PC | Le même PC héberge la base **et** l'interface. |
+| **Application serveur** | Le PC central du bureau | Fait tourner le logiciel normalement avec l'interface **et** la base sur le même PC. |
+| **Frontend seul** | Postes réception, traducteurs, seniors | Affiche uniquement l'interface et se connecte au PC serveur via le réseau local. |
 
-À la première utilisation, chaque poste client demande l'**adresse du serveur** et un **code de sécurité** (fourni une seule fois par l'administrateur). Ensuite, c'est transparent.
+Le PC principal du bureau utilise **Application serveur**. Les autres postes utilisent **Frontend seul**.
+
+À la première utilisation, chaque poste en **Frontend seul** demande l'**adresse du serveur** et un **code de sécurité** (fourni une seule fois par l'administrateur). Ensuite, c'est transparent.
 
 ---
 

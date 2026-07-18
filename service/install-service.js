@@ -11,7 +11,7 @@
  *   4. Starts the service immediately
  *
  * The NSIS installer calls this script in its post-install step when the user
- * selects "Server" or "Both" install mode.
+ * selects the "Server app" install mode.
  */
 
 if (process.platform !== 'win32') {

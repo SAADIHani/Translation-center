@@ -12,6 +12,7 @@ import {
   isLoopbackTarget, clearServerConfig,
 } from '../utils/serverConfig';
 import { pingServer } from '../api';
+import { debugLog, serializeError } from '../utils/debugLog';
 
 const STATE_KEY = 'tc_connectionConfigured';
 const LAST_TARGET_KEY = 'tc_lastConnectedTarget';
@@ -68,6 +69,13 @@ export default function ConnectionGate({ children }) {
       if (cancelled) return;
 
       const savedTarget = getStoredServerBaseUrl();
+      debugLog('info', 'connection-gate:init', {
+        configuredInitially: configured,
+        savedTarget,
+        runtimeServerBaseUrl: getServerBaseUrl(),
+        isClientInstallRuntime: isClientInstallRuntime(),
+        isServiceManagedRuntime: isServiceManagedRuntime(),
+      });
 
       if (isClientInstallRuntime()) {
         if (!savedTarget || isLoopbackUrl(savedTarget)) {
@@ -77,6 +85,10 @@ export default function ConnectionGate({ children }) {
           setConfigured(false);
           setStep('url');
           setUrl('');
+          debugLog('warn', 'connection-gate:init-reset', {
+            reason: !savedTarget ? 'missing-saved-target' : 'loopback-target-disallowed-for-client-install',
+            savedTarget,
+          });
         } else {
           setUrl(savedTarget);
         }
@@ -103,13 +115,24 @@ export default function ConnectionGate({ children }) {
   useEffect(() => {
     if (!runtimeReady || configured) return;
     if (isServiceManagedRuntime()) {
+      debugLog('info', 'connection-gate:auto-configure', {
+        reason: 'service-managed-runtime',
+        target: getServerBaseUrl(),
+      });
       finishConfigured(getServerBaseUrl());
       return;
     }
     if (isClientInstallRuntime()) {
+      debugLog('info', 'connection-gate:auto-configure-skipped', {
+        reason: 'client-install-runtime',
+      });
       return;
     }
     if (isLoopbackTarget()) {
+      debugLog('info', 'connection-gate:auto-configure', {
+        reason: 'loopback-target',
+        target: getServerBaseUrl(),
+      });
       finishConfigured(getServerBaseUrl());
     }
   }, [configured, finishConfigured, runtimeReady]);
@@ -117,12 +140,20 @@ export default function ConnectionGate({ children }) {
   const testUrl = useCallback(async () => {
     setError('');
     const prepared = prepareServerBaseUrl(url);
+    debugLog('info', 'connection-gate:test-url:start', {
+      input: url,
+      prepared,
+    });
     if (!prepared.ok) {
       setError(
         prepared.reason === 'scheme'
           ? t('connectionGate.errorUrlScheme')
           : t('connectionGate.errorUrlInvalid')
       );
+      debugLog('warn', 'connection-gate:test-url:invalid', {
+        input: url,
+        prepared,
+      });
       return;
     }
 
@@ -133,6 +164,10 @@ export default function ConnectionGate({ children }) {
       const health = await pingServer(cleaned);
       setInfo(health);
       setServerBaseUrl(cleaned);
+      debugLog('info', 'connection-gate:test-url:success', {
+        cleaned,
+        health,
+      });
       if (health?.mode !== 'service') {
         finishConfigured(cleaned);
         return;
@@ -140,6 +175,10 @@ export default function ConnectionGate({ children }) {
       setStep('secret');
     } catch (e) {
       setError(t('connectionGate.errorUnreachable', { message: e.message }));
+      debugLog('error', 'connection-gate:test-url:error', {
+        input: url,
+        error: serializeError(e),
+      });
     } finally {
       setBusy(false);
     }
@@ -151,6 +190,10 @@ export default function ConnectionGate({ children }) {
     try {
       setInstallSecret(secret);
       const base = getServerBaseUrl();
+      debugLog('info', 'connection-gate:test-secret:start', {
+        base,
+        hasSecret: Boolean(secret.trim()),
+      });
       const res = await fetch(`${base}/api/auth/me`, {
         method: 'GET',
         headers: { 'X-Install-Secret': secret.trim() },
@@ -163,9 +206,16 @@ export default function ConnectionGate({ children }) {
       } else if (!res.ok && res.status !== 401) {
         throw new Error(t('connectionGate.errorServerStatus', { status: res.status }));
       }
+      debugLog('info', 'connection-gate:test-secret:success', {
+        base,
+        status: res.status,
+      });
       finishConfigured(base);
     } catch (e) {
       setError(e.message);
+      debugLog('error', 'connection-gate:test-secret:error', {
+        error: serializeError(e),
+      });
     } finally {
       setBusy(false);
     }
@@ -257,9 +307,6 @@ export default function ConnectionGate({ children }) {
               onKeyDown={(e) => { if (e.key === 'Enter') testSecret(); }}
               dir="ltr"
             />
-            <p style={styles.help}>
-              <Trans i18nKey="connectionGate.secretHelp" components={{ code: <code /> }} />
-            </p>
             {error && <div style={styles.error}>{error}</div>}
             <div style={styles.actions}>
               <button style={styles.secondary} onClick={() => setStep('url')} disabled={busy}>

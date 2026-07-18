@@ -476,7 +476,6 @@
     "verifying": "جارٍ التحقق…",
     "installSecret": "سر التثبيت",
     "secretPlaceholder": "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX",
-    "secretHelp": "على جهاز الخادم، نفّذ <code>npm run service:show-secret</code> (أو راجع <code>C:\\ProgramData\\TranslationCenter\\install-secret</code>).",
     "reachedServer": "تم الاتصال بـ <strong>{{url}}</strong> (الوضع: {{mode}})",
     "errorUrlScheme": "يجب أن يبدأ العنوان بـ http:// أو https://",
     "errorUrlInvalid": "أدخل عنوان خادم صالحًا، مثل http://192.168.1.50:3001",

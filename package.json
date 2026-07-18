@@ -5,7 +5,8 @@
   "main": "electron/main.js",
   "scripts": {
     "dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && nodemon --watch electron --ext js --exec electron .\"",
-    "build": "vite build && electron-builder --win && node scripts/write-release-checksums.js && electron-rebuild -f -w better-sqlite3",
+    "build": "vite build && node scripts/build-win.js",
+    "build:win": "vite build && node scripts/build-win.js",
     "build:mac": "vite build && electron-builder --mac",
     "rebuild:native": "electron-rebuild -f -w better-sqlite3",
     "dev:mac": "npm run rebuild:native && npm run dev",
@@ -65,6 +66,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "shared/**/*",
       "service/**/*",
       "node_modules/**/*",
       "!node_modules/.cache/**/*",

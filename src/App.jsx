@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { SocketProvider } from './context/SocketContext';
 import ConnectionGate from './components/ConnectionGate';
@@ -81,7 +81,7 @@ function AppRoutes() {
 
 export default function App() {
   return (
-    <BrowserRouter>
+    <HashRouter>
       <ConnectionGate>
         <ActivationGate>
           <AuthProvider>
@@ -91,6 +91,6 @@ export default function App() {
           </AuthProvider>
         </ActivationGate>
       </ConnectionGate>
-    </BrowserRouter>
+    </HashRouter>
   );
 }

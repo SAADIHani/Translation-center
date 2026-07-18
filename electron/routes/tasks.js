@@ -734,7 +734,15 @@ router.patch('/:id/return', (req, res) => {
 router.post('/:id/upload-translation', upload.single('file'), (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
-  if (!task || !req.file) return res.status(400).json({ error: 'Missing task or file' });
+  if (!task || !req.file) {
+    console.warn('[tasks:upload-translation] missing-task-or-file', {
+      taskId: req.params.id,
+      hasTask: Boolean(task),
+      hasFile: Boolean(req.file),
+      originalName: req.file?.originalname || '',
+    });
+    return res.status(400).json({ error: 'Missing task or file' });
+  }
 
   const now = new Date().toISOString();
   const normalizedStoragePath = normalizeRelativeStoragePath(task.storage_path);
@@ -748,6 +756,13 @@ router.post('/:id/upload-translation', upload.single('file'), (req, res) => {
   fs.renameSync(req.file.path, destPath);
 
   const filePath = joinRelativeStoragePath(normalizedStoragePath, 'new', safeName);
+  console.info('[tasks:upload-translation] saving', {
+    taskId: task.id,
+    incomingName: req.file.originalname,
+    safeName,
+    filePath,
+    destination: destPath,
+  });
 
   // update or insert translated file record
   const existing = db.prepare("SELECT * FROM task_files WHERE task_id=? AND file_type='translated'").get(task.id);
@@ -765,6 +780,10 @@ router.post('/:id/upload-translation', upload.single('file'), (req, res) => {
       .run(task.id, 'translated', safeName, filePath, req.user.id, now);
   }
 
+  console.info('[tasks:upload-translation] saved', {
+    taskId: task.id,
+    filePath,
+  });
   res.json({ ok: true, path: filePath });
 });
 

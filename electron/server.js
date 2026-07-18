@@ -48,6 +48,17 @@ const PRIVATE_RANGES = [
   /^172\.(1[6-9]|2\d|3[01])\./,
   /^169\.254\./, // link-local
 ];
+
+function logServer(scope, payload = {}, level = 'info') {
+  const logger =
+    level === 'error'
+      ? console.error
+      : level === 'warn'
+        ? console.warn
+        : console.info;
+  logger(`[server:${scope}]`, payload);
+}
+
 function isLoopbackOrigin(origin) {
   if (!origin) return true;
   try {
@@ -64,6 +75,15 @@ function isLoopbackOrigin(origin) {
 
 async function startServer() {
   await initDb();
+
+  logServer('startup', {
+    port: PORT,
+    bindAddress: BIND_ADDR,
+    serviceMode: SERVICE_MODE,
+    rendererMode: process.env.ELECTRON_RENDERER_MODE || '',
+    dataDir: DATA_DIR,
+    storageDir: STORAGE_DIR,
+  });
 
   const app = express();
   const server = http.createServer(app);
@@ -160,6 +180,39 @@ async function startServer() {
 
   app.use(express.json({ limit: '2mb' }));
 
+  app.use((req, res, next) => {
+    const startedAt = Date.now();
+    res.on('finish', () => {
+      const accept = String(req.headers.accept || '');
+      const shouldTrace =
+        res.statusCode >= 400 ||
+        req.path === '/' ||
+        req.path === '/index.html' ||
+        req.path === '/login' ||
+        req.path.startsWith('/tasks') ||
+        req.path.startsWith('/validation-queue') ||
+        req.path.startsWith('/api/health') ||
+        req.path.startsWith('/api/auth/me') ||
+        accept.includes('text/html');
+
+      if (!shouldTrace) return;
+
+      logServer('http', {
+        method: req.method,
+        path: req.path,
+        originalUrl: req.originalUrl,
+        status: res.statusCode,
+        durationMs: Date.now() - startedAt,
+        origin: req.headers.origin || '',
+        referer: req.headers.referer || '',
+        accept,
+        userAgent: req.headers['user-agent'] || '',
+        remoteAddress: req.ip || req.socket?.remoteAddress || '',
+      }, res.statusCode >= 400 ? 'warn' : 'info');
+    });
+    next();
+  });
+
   // Lightweight health check (no auth, no secret) so technicians can confirm
   // reachability from client machines: GET http://server:3001/api/health
   app.get('/api/health', (_req, res) => {
@@ -185,13 +238,31 @@ async function startServer() {
   // Authenticated file serving for editor
   const { requireAuth } = require('./middleware');
   app.use('/api/files', requireAuth, (req, res, next) => {
-    const rawRelPath = req.path.replace(/^\//, ''); // strip leading slash
+    let rawRelPath = req.path.replace(/^\//, ''); // strip leading slash
+    try {
+      rawRelPath = decodeURIComponent(rawRelPath);
+    } catch (error) {
+      logServer('files:decode-error', {
+        requestPath: req.path,
+        originalUrl: req.originalUrl,
+        error: error.message,
+      }, 'warn');
+      return res.status(400).json({ error: 'Invalid file path encoding' });
+    }
     if (!rawRelPath) return res.status(400).json({ error: 'No path specified' });
     if (hasUnsafeRelativeStoragePath(rawRelPath)) return res.status(403).json({ error: 'Forbidden' });
     const relPath = normalizeRelativeStoragePath(rawRelPath);
     const absPath = getDataAbsolutePath(relPath);
     if (!absPath.startsWith(DATA_DIR)) return res.status(403).json({ error: 'Forbidden' });
-    if (!fs.existsSync(absPath)) return res.status(404).json({ error: 'File not found' });
+    if (!fs.existsSync(absPath)) {
+      logServer('files:not-found-on-disk', {
+        requestPath: req.path,
+        rawRelPath,
+        relPath,
+        absPath,
+      }, 'warn');
+      return res.status(404).json({ error: 'File not found' });
+    }
     const db = getDb();
     const file = db.prepare(`
       SELECT task_id
@@ -199,7 +270,15 @@ async function startServer() {
       WHERE file_path=? OR REPLACE(file_path, '\\', '/')=?
       LIMIT 1
     `).get(relPath, relPath);
-    if (!file) return res.status(404).json({ error: 'File not registered' });
+    if (!file) {
+      logServer('files:not-registered', {
+        requestPath: req.path,
+        rawRelPath,
+        relPath,
+        absPath,
+      }, 'warn');
+      return res.status(404).json({ error: 'File not registered' });
+    }
     const task = db.prepare('SELECT id, assigned_to, validated_by, status, created_by FROM tasks WHERE id=?').get(file.task_id);
     if (!task || !canAccessTask(req.user, task)) return res.status(403).json({ error: 'Forbidden' });
     res.sendFile(absPath);
@@ -232,6 +311,25 @@ async function startServer() {
       if (req.path.startsWith('/api/') || req.path.startsWith('/socket.io/') || req.path.startsWith('/storage/')) {
         return next();
       }
+      if (path.extname(req.path)) {
+        logServer('static:asset-pass-through', {
+          path: req.path,
+          originalUrl: req.originalUrl,
+        });
+        return next();
+      }
+      if (req.path !== '/' && req.path !== '/index.html') {
+        logServer('static:spa-redirect', {
+          from: req.originalUrl,
+          to: `/#${req.originalUrl}`,
+        });
+        return res.redirect(302, `/#${req.originalUrl}`);
+      }
+      logServer('static:index', {
+        path: req.path,
+        originalUrl: req.originalUrl,
+        distDir,
+      });
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
@@ -244,7 +342,14 @@ async function startServer() {
 
   // Catch-all: log any unmatched routes so we can debug 404s
   app.use((req, res) => {
-    if (isDev) console.error(`[404] No route matched: ${req.method} ${req.originalUrl}`);
+    logServer('404', {
+      method: req.method,
+      path: req.path,
+      originalUrl: req.originalUrl,
+      origin: req.headers.origin || '',
+      referer: req.headers.referer || '',
+      accept: req.headers.accept || '',
+    }, 'warn');
     res.status(404).json({ error: `No route: ${req.method} ${req.path}` });
   });
 
@@ -279,11 +384,24 @@ async function startServer() {
     });
   }, 5 * 60 * 1000);
 
-  return new Promise((resolve) => {
-    server.listen(PORT, BIND_ADDR, () => {
-      console.log(`Translation Center server running on http://${BIND_ADDR}:${PORT}`);
+  return new Promise((resolve, reject) => {
+    const handleError = (error) => {
+      server.off('listening', handleListening);
+      reject(error);
+    };
+
+    const handleListening = () => {
+      server.off('error', handleError);
+      logServer('listening', {
+        url: `http://${BIND_ADDR}:${PORT}`,
+        serviceMode: SERVICE_MODE,
+      });
       resolve(server);
-    });
+    };
+
+    server.once('error', handleError);
+    server.once('listening', handleListening);
+    server.listen(PORT, BIND_ADDR);
   });
 }
 

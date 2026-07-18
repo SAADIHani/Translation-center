@@ -1,18 +1,18 @@
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const fs   = require('fs');
-const { execFileSync } = require('child_process');
-const { startServer } = require('./server');
+require('./logger');
+const net = require('net');
+const { execFileSync, spawn } = require('child_process');
+const { pathToFileURL } = require('url');
 const { ActivationManager } = require('./activation');
-const { getInstallMode, isServiceInstallMode } = require('./installMode');
+const { getInstallMode, hasStoredInstallMode, isServiceInstallMode, setInstallMode } = require('./installMode');
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 const isWindows = process.platform === 'win32';
-const useEmbeddedLanServerMode = !isDev && !isWindows;
 const APP_URL = 'http://127.0.0.1:3001';
 const WINDOWS_SERVICE_NAME = 'TranslationCenterService';
-const installMode = getInstallMode();
-const serviceManagedMode = !isDev && isWindows && isServiceInstallMode(installMode);
+const EDITOR_FRIENDLY_EXTENSIONS = new Set(['.doc', '.docx', '.odt', '.rtf']);
 
 process.env.ELECTRON_RENDERER_MODE = isDev ? 'dev' : 'prod';
 
@@ -25,6 +25,78 @@ let mainWindow;
 let serverInstance; // http.Server reference so we can close it on quit
 // Map of taskId → chokidar watcher (so we can stop old ones)
 const watchers = new Map();
+let installMode = 'client';
+let serviceManagedMode = false;
+let awaitingInstallModeSelection = false;
+let resolveInstallModeSelection = null;
+let startServer;
+
+function logMain(scope, payload = {}, level = 'info') {
+  const logger =
+    level === 'error'
+      ? console.error
+      : level === 'warn'
+        ? console.warn
+        : console.info;
+  logger(`[main:${scope}]`, payload);
+}
+
+function getStartServer() {
+  if (!startServer) {
+    ({ startServer } = require('./server'));
+  }
+  return startServer;
+}
+
+function refreshInstallModeState() {
+  installMode = getInstallMode();
+  serviceManagedMode = !isDev && isWindows && isServiceInstallMode(installMode);
+  logMain('install-mode:refresh', {
+    installMode,
+    serviceManagedMode,
+    isDev,
+    isWindows,
+    isPackaged: app.isPackaged,
+  });
+}
+
+function isPackagedNonWindowsRuntime() {
+  return !isDev && !isWindows;
+}
+
+function shouldPromptForInstallMode() {
+  return isPackagedNonWindowsRuntime() && !hasStoredInstallMode();
+}
+
+function shouldUseEmbeddedLanServerMode() {
+  return isPackagedNonWindowsRuntime() && installMode === 'both';
+}
+
+function applyInstallModeEnvironment() {
+  if (shouldUseEmbeddedLanServerMode()) {
+    process.env.TRANSLATION_CENTER_SERVICE_MODE = '1';
+    return;
+  }
+  delete process.env.TRANSLATION_CENTER_SERVICE_MODE;
+}
+
+function isFrontendOnlyRuntime() {
+  return !isDev && installMode === 'client';
+}
+
+function shouldStartStandaloneBackend() {
+  return !isFrontendOnlyRuntime();
+}
+
+function getPackagedRendererEntryPath() {
+  return path.join(__dirname, '..', 'dist', 'index.html');
+}
+
+refreshInstallModeState();
+
+function isWindowsServiceHealthyState(state) {
+  return state === 'RUNNING' || state === 'START_PENDING';
+}
 
 function sanitizeLocalFileName(fileName) {
   return path.basename(String(fileName || 'document.docx')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
@@ -58,6 +130,152 @@ function bufferFromIpcBytes(bytes) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isEditorFriendlyDocument(absPath) {
+  return EDITOR_FRIENDLY_EXTENSIONS.has(path.extname(String(absPath || '')).toLowerCase());
+}
+
+function uniquePaths(values = []) {
+  return [...new Set(values.filter(Boolean).map((value) => path.normalize(String(value))))];
+}
+
+function firstExistingPath(values = []) {
+  return uniquePaths(values).find((value) => fs.existsSync(value)) || '';
+}
+
+function resolveExecutableWithWhere(binaryName) {
+  if (!binaryName) return '';
+  try {
+    const output = execFileSync('where', [binaryName], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    return output
+      .split(/\r?\n/)
+      .map((entry) => entry.trim())
+      .find((entry) => entry && fs.existsSync(entry)) || '';
+  } catch {
+    return '';
+  }
+}
+
+function getWindowsDocumentLaunchers(absPath) {
+  const programRoots = uniquePaths([
+    process.env.ProgramFiles,
+    process.env['ProgramFiles(x86)'],
+    process.env.LOCALAPPDATA,
+  ]);
+  const officeRoots = ['root/Office16', 'root/Office15', 'Office16', 'Office15', 'Office14', 'Office13', 'Office12'];
+
+  const wordCandidates = [];
+  programRoots.forEach((root) => {
+    officeRoots.forEach((officeRoot) => {
+      wordCandidates.push(path.join(root, 'Microsoft Office', officeRoot, 'WINWORD.EXE'));
+    });
+  });
+
+  const libreOfficeCandidates = [];
+  const openOfficeCandidates = [];
+  const wpsCandidates = [];
+  const onlyOfficeCandidates = [];
+  programRoots.forEach((root) => {
+    libreOfficeCandidates.push(path.join(root, 'LibreOffice', 'program', 'soffice.exe'));
+    openOfficeCandidates.push(path.join(root, 'OpenOffice 4', 'program', 'swriter.exe'));
+    wpsCandidates.push(path.join(root, 'WPS Office', 'office6', 'wps.exe'));
+    wpsCandidates.push(path.join(root, 'Kingsoft', 'WPS Office', 'office6', 'wps.exe'));
+    onlyOfficeCandidates.push(path.join(root, 'ONLYOFFICE', 'DesktopEditors', 'DesktopEditors.exe'));
+  });
+
+  return [
+    {
+      label: 'Microsoft Word',
+      command: resolveExecutableWithWhere('WINWORD.EXE') || firstExistingPath(wordCandidates),
+      args: ['/n', absPath],
+    },
+    {
+      label: 'LibreOffice Writer',
+      command: resolveExecutableWithWhere('soffice.exe') || firstExistingPath(libreOfficeCandidates),
+      args: ['--writer', absPath],
+    },
+    {
+      label: 'OpenOffice Writer',
+      command: resolveExecutableWithWhere('swriter.exe') || firstExistingPath(openOfficeCandidates),
+      args: [absPath],
+    },
+    {
+      label: 'WPS Writer',
+      command: resolveExecutableWithWhere('wps.exe') || firstExistingPath(wpsCandidates),
+      args: [absPath],
+    },
+    {
+      label: 'ONLYOFFICE Desktop Editors',
+      command: resolveExecutableWithWhere('DesktopEditors.exe') || firstExistingPath(onlyOfficeCandidates),
+      args: [absPath],
+    },
+  ].filter((launcher) => launcher.command);
+}
+
+function spawnDetached(command, args = []) {
+  return new Promise((resolve, reject) => {
+    try {
+      const child = spawn(command, args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.once('error', reject);
+      child.once('spawn', () => {
+        child.unref();
+        resolve();
+      });
+    } catch (error) {
+      reject(error);
+    }
+  });
+}
+
+async function tryLaunchWithCandidates(candidates = []) {
+  const failures = [];
+  for (const candidate of candidates) {
+    try {
+      await spawnDetached(candidate.command, candidate.args);
+      return { ok: true, launcher: candidate.label };
+    } catch (error) {
+      failures.push(`${candidate.label}: ${error.message}`);
+    }
+  }
+  return {
+    ok: false,
+    attempted: candidates.length > 0,
+    failures,
+  };
+}
+
+async function openDocumentPath(absPath) {
+  if (!fs.existsSync(absPath)) return { error: 'File not found: ' + absPath };
+
+  if (isWindows && isEditorFriendlyDocument(absPath)) {
+    const launchResult = await tryLaunchWithCandidates(getWindowsDocumentLaunchers(absPath));
+    if (launchResult.ok) return { error: null, launcher: launchResult.launcher };
+
+    const err = await shell.openPath(absPath);
+    if (!err) return { error: null };
+
+    if (launchResult.attempted) {
+      return {
+        error: `${err}. Translation Center also tried Word/LibreOffice/WPS/ONLYOFFICE automatically.`,
+      };
+    }
+
+    return {
+      error: `${err}. No compatible document editor was detected automatically. Install or repair Microsoft Word, LibreOffice, WPS Office, or ONLYOFFICE.`,
+    };
+  }
+
+  const err = await shell.openPath(absPath);
+  return { error: err || null };
 }
 
 function escapeHtml(value) {
@@ -169,6 +387,197 @@ function showStartupScreen(title, detail) {
   mainWindow.loadURL(nextUrl).catch(() => {});
 }
 
+function getInstallModeSelectionUrl() {
+  const html = `<!doctype html>
+  <html>
+    <head>
+      <meta charset="utf-8" />
+      <title>Choose Setup Mode</title>
+      <style>
+        :root {
+          color-scheme: light dark;
+          --bg-a: #081120;
+          --bg-b: #10263b;
+          --card: rgba(11, 28, 45, 0.82);
+          --card-hover: rgba(17, 40, 61, 0.95);
+          --border: rgba(143, 191, 230, 0.18);
+          --text: #eef6ff;
+          --muted: rgba(238, 246, 255, 0.72);
+          --accent: #65b3ff;
+          --accent-strong: #8ac5ff;
+        }
+        * { box-sizing: border-box; }
+        body {
+          margin: 0;
+          min-height: 100vh;
+          display: grid;
+          place-items: center;
+          font-family: "Segoe UI", Arial, sans-serif;
+          background:
+            radial-gradient(circle at top left, rgba(101,179,255,0.18), transparent 28%),
+            linear-gradient(180deg, var(--bg-a), var(--bg-b));
+          color: var(--text);
+          padding: 28px;
+        }
+        .shell {
+          width: min(920px, 100%);
+          padding: 28px 30px;
+          border-radius: 24px;
+          background: var(--card);
+          border: 1px solid var(--border);
+          box-shadow: 0 24px 80px rgba(0,0,0,0.28);
+        }
+        .eyebrow {
+          color: var(--accent);
+          font-size: 12px;
+          font-weight: 700;
+          letter-spacing: 0.14em;
+          text-transform: uppercase;
+          margin-bottom: 12px;
+        }
+        h1 {
+          margin: 0 0 10px;
+          font-size: 34px;
+          line-height: 1.05;
+          font-weight: 800;
+          letter-spacing: -0.04em;
+        }
+        p {
+          margin: 0;
+          color: var(--muted);
+          font-size: 15px;
+          line-height: 1.6;
+        }
+        .grid {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 16px;
+          margin-top: 22px;
+        }
+        button.mode {
+          text-align: left;
+          border: 1px solid var(--border);
+          border-radius: 20px;
+          padding: 20px 18px;
+          background: rgba(8, 17, 32, 0.42);
+          color: var(--text);
+          cursor: pointer;
+          transition: transform 140ms ease, border-color 140ms ease, background 140ms ease;
+        }
+        button.mode:hover:not(:disabled) {
+          transform: translateY(-1px);
+          border-color: rgba(138, 197, 255, 0.5);
+          background: var(--card-hover);
+        }
+        button.mode:disabled {
+          opacity: 0.72;
+          cursor: progress;
+        }
+        .mode-title {
+          display: block;
+          font-size: 20px;
+          font-weight: 800;
+          margin-bottom: 8px;
+          letter-spacing: -0.02em;
+        }
+        .mode-copy {
+          display: block;
+          color: var(--muted);
+          font-size: 14px;
+          line-height: 1.6;
+        }
+        .note {
+          margin-top: 18px;
+          padding: 14px 16px;
+          border-radius: 16px;
+          border: 1px solid rgba(138, 197, 255, 0.18);
+          background: rgba(101,179,255,0.08);
+          color: var(--muted);
+          font-size: 14px;
+          line-height: 1.6;
+        }
+        .status {
+          margin-top: 14px;
+          min-height: 20px;
+          color: var(--accent-strong);
+          font-size: 14px;
+          font-weight: 600;
+        }
+        @media (max-width: 820px) {
+          .grid { grid-template-columns: 1fr; }
+          h1 { font-size: 30px; }
+        }
+      </style>
+    </head>
+    <body>
+      <main class="shell">
+        <div class="eyebrow">Translation Center</div>
+        <h1>Choose How This Computer Should Run</h1>
+        <p>Select the setup mode once. Translation Center will remember it for future launches.</p>
+
+        <div class="grid">
+          <button class="mode" data-mode="client">
+            <span class="mode-title">Frontend Only</span>
+            <span class="mode-copy">Use this computer as a workstation that connects to another Translation Center server app on your local network.</span>
+          </button>
+          <button class="mode" data-mode="both">
+            <span class="mode-title">Server App</span>
+            <span class="mode-copy">Run the full Translation Center app on this computer with both frontend and backend together.</span>
+          </button>
+        </div>
+
+        <div class="note">Use <strong>Server App</strong> on the main office computer. Use <strong>Frontend Only</strong> on the other computers, then enter the server address when they connect.</div>
+        <div id="status" class="status" aria-live="polite"></div>
+      </main>
+      <script>
+        const status = document.getElementById('status');
+        const buttons = Array.from(document.querySelectorAll('button[data-mode]'));
+
+        async function chooseMode(mode) {
+          buttons.forEach((button) => {
+            button.disabled = true;
+            button.style.opacity = button.dataset.mode === mode ? '1' : '0.6';
+          });
+          status.textContent = 'Saving setup mode…';
+          try {
+            await window.electronAPI.setInstallMode(mode);
+            status.textContent = 'Starting Translation Center…';
+          } catch (error) {
+            status.textContent = error?.message || 'Could not save the setup mode.';
+            buttons.forEach((button) => {
+              button.disabled = false;
+              button.style.opacity = '1';
+            });
+          }
+        }
+
+        buttons.forEach((button) => {
+          button.addEventListener('click', () => chooseMode(button.dataset.mode));
+        });
+      </script>
+    </body>
+  </html>`;
+
+  return `data:text/html;charset=UTF-8,${encodeURIComponent(html)}`;
+}
+
+async function showInstallModeSelection() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  await mainWindow.loadURL(getInstallModeSelectionUrl());
+  if (!mainWindow.isVisible()) mainWindow.show();
+}
+
+async function ensureInstallModeSelected() {
+  if (!shouldPromptForInstallMode()) return;
+  awaitingInstallModeSelection = true;
+  await showInstallModeSelection();
+  await new Promise((resolve) => {
+    resolveInstallModeSelection = resolve;
+  });
+  awaitingInstallModeSelection = false;
+  refreshInstallModeState();
+}
+
 function readWindowsServiceState() {
   if (!isWindows) return '';
   try {
@@ -216,9 +625,35 @@ async function waitForServer(url, timeoutMs = 20000) {
   throw new Error(`Timed out waiting for the Translation Center service at ${url}: ${lastError?.message || 'unknown error'}`);
 }
 
-async function startEmbeddedServiceFallback(error) {
+async function canBindToLocalPort(port, host = '127.0.0.1') {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    let settled = false;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    probe.once('error', () => finish(false));
+    probe.once('listening', () => {
+      probe.close(() => finish(true));
+    });
+
+    probe.listen(port, host);
+  });
+}
+
+async function startEmbeddedServiceFallback(error, { warn = true } = {}) {
+  logMain('backend:embedded-fallback', {
+    installMode,
+    warn,
+    reason: error?.message || String(error || ''),
+  }, warn ? 'warn' : 'info');
   process.env.TRANSLATION_CENTER_SERVICE_MODE = '1';
-  serverInstance = await startServer();
+  serverInstance = await getStartServer()();
+  if (!warn) return;
   dialog.showMessageBox(mainWindow || undefined, {
     type: 'warning',
     title: 'Service Startup Warning',
@@ -227,30 +662,102 @@ async function startEmbeddedServiceFallback(error) {
   }).catch(() => {});
 }
 
-async function ensureManagedBackendReady() {
+async function startEmbeddedServiceIfPortIsFree(error, title, detail) {
+  const portAvailable = await canBindToLocalPort(3001);
+  if (!portAvailable) return false;
+
+  showStartupScreen(title, detail);
+  try {
+    await startEmbeddedServiceFallback(error, { warn: false });
+    return true;
+  } catch (startError) {
+    if (startError?.code === 'EADDRINUSE') {
+      return false;
+    }
+    throw startError;
+  }
+}
+
+async function ensureBothModeBackendReady() {
   showStartupScreen(
     'Starting Translation Center',
-    installMode === 'both'
-      ? 'Connecting to the Windows service. If it is unavailable, the desktop app will start its built-in server automatically.'
-      : 'Connecting to the Windows service.'
+    'Checking the local Windows service. If it is not ready quickly, the desktop app will open with its built-in server.'
+  );
+
+  const initialServiceState = readWindowsServiceState();
+
+  if (!isWindowsServiceHealthyState(initialServiceState)) {
+    const startedEmbedded = await startEmbeddedServiceIfPortIsFree(
+      null,
+      'Starting Local Server',
+      'Opening the desktop app with its built-in server for a faster launch.'
+    );
+    if (startedEmbedded) return;
+  }
+
+  const quickWaitMs = initialServiceState === 'START_PENDING' ? 4000 : 2500;
+
+  try {
+    await waitForServer(APP_URL, quickWaitMs);
+    return;
+  } catch (error) {
+    const startedEmbedded = await startEmbeddedServiceIfPortIsFree(
+      error,
+      'Starting Local Server',
+      'The Windows service is taking too long. Translation Center is switching to its built-in server.'
+    );
+    if (startedEmbedded) return;
+
+    showStartupScreen(
+      'Finishing Startup',
+      'The local service is still busy. Waiting a little longer before giving up.'
+    );
+
+    try {
+      await waitForServer(APP_URL, 3000);
+      return;
+    } catch (finalError) {
+      const startedLateFallback = await startEmbeddedServiceIfPortIsFree(
+        finalError,
+        'Starting Local Server',
+        'The Windows service is still unavailable. Translation Center is switching to its built-in server.'
+      );
+      if (startedLateFallback) return;
+      throw finalError;
+    }
+  }
+}
+
+async function ensureManagedBackendReady() {
+  logMain('backend:managed-start', {
+    installMode,
+    appUrl: APP_URL,
+    serviceManagedMode,
+  });
+  if (installMode === 'both') {
+    await ensureBothModeBackendReady();
+    return;
+  }
+
+  showStartupScreen(
+    'Starting Translation Center',
+    'Connecting to the Windows service.'
   );
 
   let serviceState = readWindowsServiceState();
-  if (!['RUNNING', 'START_PENDING'].includes(serviceState)) {
+  if (!isWindowsServiceHealthyState(serviceState)) {
     tryStartWindowsService();
     await sleep(1500);
     serviceState = readWindowsServiceState();
   }
 
-  const timeoutMs = installMode === 'both'
-    ? (['RUNNING', 'START_PENDING'].includes(serviceState) ? 15000 : 4000)
-    : 45000;
+  const timeoutMs = 45000;
 
   try {
     await waitForServer(APP_URL, timeoutMs);
   } catch (error) {
     const latestServiceState = readWindowsServiceState();
-    if (installMode === 'both' && !['RUNNING', 'START_PENDING'].includes(latestServiceState)) {
+    if (installMode === 'both' && !isWindowsServiceHealthyState(latestServiceState)) {
       showStartupScreen(
         'Starting Local Server',
         'The Windows service is not responding. Translation Center is switching to the built-in server for this session.'
@@ -281,44 +788,113 @@ function createWindow() {
 
   showStartupScreen('Starting Translation Center', 'Preparing the desktop app…');
 
+  mainWindow.webContents.on('did-finish-load', () => {
+    logMain('window:did-finish-load', {
+      url: mainWindow?.webContents.getURL(),
+    });
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    logMain('window:did-fail-load', {
+      errorCode,
+      errorDescription,
+      validatedURL,
+      isMainFrame,
+      currentUrl: mainWindow?.webContents.getURL(),
+    }, 'error');
+  });
+
+  mainWindow.webContents.on('did-navigate', (_event, url) => {
+    logMain('window:did-navigate', { url });
+  });
+
+  mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+    logMain('window:console-message', {
+      level,
+      message,
+      line,
+      sourceId,
+    }, level >= 2 ? 'warn' : 'info');
+  });
+
   mainWindow.once('ready-to-show', () => mainWindow.show());
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    if (awaitingInstallModeSelection) {
+      app.quit();
+    }
   });
 }
 
 async function loadAppWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const targetUrl = isDev ? 'http://localhost:5173' : APP_URL;
-  if (mainWindow.webContents.getURL() === targetUrl) return;
-  await mainWindow.loadURL(targetUrl);
+  if (isDev) {
+    const targetUrl = 'http://localhost:5173';
+    logMain('window:load-target', { mode: 'dev', targetUrl });
+    if (mainWindow.webContents.getURL() === targetUrl) return;
+    await mainWindow.loadURL(targetUrl);
+  } else if (isFrontendOnlyRuntime()) {
+    const entryPath = getPackagedRendererEntryPath();
+    const targetUrl = pathToFileURL(entryPath).toString();
+    logMain('window:load-target', { mode: 'frontend-only', targetUrl, entryPath });
+    if (mainWindow.webContents.getURL() === targetUrl || mainWindow.webContents.getURL().startsWith(`${targetUrl}#`)) {
+      return;
+    }
+    await mainWindow.loadFile(entryPath);
+  } else {
+    logMain('window:load-target', { mode: 'server-backed', targetUrl: APP_URL });
+    if (mainWindow.webContents.getURL() === APP_URL) return;
+    await mainWindow.loadURL(APP_URL);
+  }
   if (!mainWindow.isVisible()) mainWindow.show();
+}
+
+async function loadPrimaryWindowForCurrentMode() {
+  await loadAppWindow();
 }
 
 app.whenReady().then(async () => {
   createWindow();
   try {
+    logMain('app:startup', {
+      platform: process.platform,
+      isDev,
+      isPackaged: app.isPackaged,
+      initialInstallMode: installMode,
+      serviceManagedMode,
+      appUrl: APP_URL,
+    });
+    await ensureInstallModeSelected();
     if (serviceManagedMode) {
       await ensureManagedBackendReady();
     } else {
-      if (useEmbeddedLanServerMode) {
-        // On macOS/Linux there is no Windows service installer. Run the
-        // bundled backend in LAN mode so this desktop machine can temporarily
-        // act as the office server for client posts on the same network.
-        process.env.TRANSLATION_CENTER_SERVICE_MODE = '1';
+      applyInstallModeEnvironment();
+      logMain('backend:mode-selection', {
+        shouldStartStandaloneBackend: shouldStartStandaloneBackend(),
+        frontendOnlyRuntime: isFrontendOnlyRuntime(),
+        transport: shouldStartStandaloneBackend() ? 'embedded-server' : 'static-file',
+        serviceModeEnv: process.env.TRANSLATION_CENTER_SERVICE_MODE || '',
+      });
+      if (shouldStartStandaloneBackend()) {
+        serverInstance = await getStartServer()();
       }
-      serverInstance = await startServer();
     }
-    await loadAppWindow();
+    await loadPrimaryWindowForCurrentMode();
   } catch (error) {
     dialog.showErrorBox('Startup Error', error?.stack || String(error));
     app.exit(1);
     return;
   }
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  app.on('activate', async () => {
+    if (BrowserWindow.getAllWindows().length !== 0) return;
+    createWindow();
+    try {
+      await loadPrimaryWindowForCurrentMode();
+    } catch (error) {
+      dialog.showErrorBox('Startup Error', error?.stack || String(error));
+    }
   });
 });
 
@@ -359,11 +935,9 @@ ipcMain.handle('dialog:openFile', async (_event, filters) => {
   return result;
 });
 
-// ── IPC: open a file in the system's default app (Word / LibreOffice / Preview)
+// ── IPC: open a document in an available editor, with OS fallback
 ipcMain.handle('shell:openFile', async (_event, absPath) => {
-  if (!fs.existsSync(absPath)) return { error: 'File not found: ' + absPath };
-  const err = await shell.openPath(absPath);
-  return { error: err || null }; // empty string means success
+  return openDocumentPath(absPath);
 });
 
 // ── IPC: open a folder in Explorer / Finder
@@ -438,22 +1012,50 @@ ipcMain.handle('file:watch', async (_event, taskId, absPath) => {
 
   // Use chokidar for reliable cross-platform watching
   const chokidar = require('chokidar');
-  const watcher = chokidar.watch(absPath, {
+  const targetPath = path.resolve(absPath);
+  const targetDir = path.dirname(targetPath);
+  const targetName = path.basename(targetPath);
+
+  logMain('file:watch-start', {
+    taskId,
+    targetPath,
+    targetDir,
+    targetName,
+  });
+
+  const watcher = chokidar.watch(targetDir, {
     persistent: true,
     ignoreInitial: true,
+    depth: 0,
+    atomic: true,
     awaitWriteFinish: { stabilityThreshold: 800, pollInterval: 100 },
   });
 
-  const emitChanged = () => {
+  const emitChanged = (eventType, changedPath) => {
+    const normalizedChangedPath = path.resolve(String(changedPath || ''));
+    if (path.basename(normalizedChangedPath) !== targetName) return;
+
+    logMain('file:watch-event', {
+      taskId,
+      eventType,
+      changedPath: normalizedChangedPath,
+      targetPath,
+    });
+
+    if (eventType !== 'change' && eventType !== 'add') {
+      return;
+    }
+
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('file:changed', { taskId, absPath });
+      mainWindow.webContents.send('file:changed', { taskId, absPath: targetPath, eventType });
     }
   };
 
   // Word often saves by replacing the file atomically, which can emit "add"
   // instead of a plain "change" depending on the platform and filesystem.
-  watcher.on('change', emitChanged);
-  watcher.on('add', emitChanged);
+  watcher.on('change', (changedPath) => emitChanged('change', changedPath));
+  watcher.on('add', (changedPath) => emitChanged('add', changedPath));
+  watcher.on('unlink', (changedPath) => emitChanged('unlink', changedPath));
 
   watchers.set(taskId, watcher);
   return { ok: true };
@@ -476,8 +1078,20 @@ ipcMain.handle('activation:validate-key', async (_event, key) => {
   return ActivationManager.setActivationKey(String(key || '').trim());
 });
 
+ipcMain.handle('install-mode:set', async (_event, mode) => {
+  const nextMode = setInstallMode(mode);
+  refreshInstallModeState();
+  logMain('install-mode:set', { nextMode });
+  if (resolveInstallModeSelection) {
+    const resolve = resolveInstallModeSelection;
+    resolveInstallModeSelection = null;
+    resolve(nextMode);
+  }
+  return { ok: true, installMode: nextMode };
+});
+
 ipcMain.handle('app:get-runtime-info', async () => {
-  return {
+  const payload = {
     installMode,
     isPackaged: app.isPackaged,
     platform: process.platform,
@@ -485,4 +1099,12 @@ ipcMain.handle('app:get-runtime-info', async () => {
     embeddedServerMode: Boolean(serverInstance),
     appUrl: APP_URL,
   };
+  logMain('runtime-info:requested', payload);
+  return payload;
+});
+
+ipcMain.on('renderer:log', (_event, entry = {}) => {
+  const level = String(entry.level || 'info').toLowerCase();
+  const scope = entry.scope || 'renderer';
+  logMain(`renderer:${scope}`, entry.payload || {}, level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'info');
 });

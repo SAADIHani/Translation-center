@@ -2,9 +2,8 @@
 ; Translation Center — custom NSIS installer logic
 ;
 ; Adds a "Setup Mode" page where the user picks one of:
-;   Client only  — desktop UI only, will connect to a Server PC over LAN
-;   Server only  — installs the Windows Service that hosts the backend (no UI)
-;   Both         — installs the desktop UI AND the Windows Service on this PC
+;   Frontend only  — desktop UI only, will connect to a Server PC over LAN
+;   Server app     — installs the desktop UI AND the Windows Service on this PC
 ;
 ; The selection drives:
 ;   - Whether to register the Windows Service (post-install)
@@ -30,9 +29,8 @@
 
 Var Dialog
 Var ModeClientRB
-Var ModeServerRB
 Var ModeBothRB
-Var TcInstallMode          ; "client" | "server" | "both"
+Var TcInstallMode          ; "client" | "both"
 Var IsAdminUser          ; "1" if running elevated, else "0"
 
 ; Detect whether the installer process holds Administrator privileges.
@@ -73,25 +71,22 @@ Function ModePageCreate
   ${NSD_CreateLabel} 0 0 100% 36u "Pick a setup mode for this computer.$\r$\nYou can re-run the installer later to change this."
   Pop $0
 
-  ${NSD_CreateRadioButton} 8u 44u 95% 12u "Client only  —  Connect to an existing Translation Center server on the LAN."
+  ${NSD_CreateRadioButton} 8u 44u 95% 12u "Frontend only  —  Connect to an existing Translation Center server app on the LAN."
   Pop $ModeClientRB
 
-  ${NSD_CreateRadioButton} 8u 64u 95% 12u "Server only  —  Run the backend service on this PC (no desktop UI). For the office's main PC."
-  Pop $ModeServerRB
-
-  ${NSD_CreateRadioButton} 8u 84u 95% 12u "Both  —  Install the backend service AND the desktop UI on this PC (single-PC office)."
+  ${NSD_CreateRadioButton} 8u 64u 95% 12u "Server app  —  Run Translation Center normally on this PC with both frontend and backend."
   Pop $ModeBothRB
 
   ${If} $IsAdminUser == "1"
-    ${NSD_CreateLabel} 0 110u 100% 24u "The service will start automatically at boot and is reachable on TCP port 3001 (private + domain firewall profiles only)."
+    ${NSD_CreateLabel} 0 92u 100% 24u "The service will start automatically at boot and is reachable on TCP port 3001 (private + domain firewall profiles only)."
     Pop $0
   ${Else}
-    ${NSD_CreateLabel} 0 110u 100% 36u "NOTE: You are NOT running this installer as Administrator. Server / Both modes require Admin rights to register the Windows Service. Choose Client, OR cancel and right-click the installer → Run as administrator."
+    ${NSD_CreateLabel} 0 92u 100% 36u "NOTE: You are NOT running this installer as Administrator. Server app mode requires Admin rights to register the Windows Service. Choose Frontend only, OR cancel and right-click the installer → Run as administrator."
     Pop $0
     SetCtlColors $0 "B00000" "transparent"
   ${EndIf}
 
-  ; Default to "Client only" — safest, matches typical multi-PC office.
+  ; Default to "Frontend only" — safest for workstation installs.
   ${NSD_SetState} $ModeClientRB ${BST_CHECKED}
 
   nsDialogs::Show
@@ -103,17 +98,12 @@ Function ModePageLeave
     StrCpy $TcInstallMode "both"
     Goto checkAdmin
   ${EndIf}
-  ${NSD_GetState} $ModeServerRB $0
-  ${If} $0 == ${BST_CHECKED}
-    StrCpy $TcInstallMode "server"
-    Goto checkAdmin
-  ${EndIf}
   StrCpy $TcInstallMode "client"
   Return
 
 checkAdmin:
   ${If} $IsAdminUser != "1"
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Server and Both modes require Administrator privileges.$\r$\n$\r$\nPlease cancel this installer, then right-click it and choose 'Run as administrator'.$\r$\n$\r$\nOr select 'Client only' to continue without admin rights."
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Server app mode requires Administrator privileges.$\r$\n$\r$\nPlease cancel this installer, then right-click it and choose 'Run as administrator'.$\r$\n$\r$\nOr select 'Frontend only' to continue without admin rights."
     Abort   ; keeps the user on the mode page
   ${EndIf}
 FunctionEnd
@@ -148,10 +138,9 @@ FunctionEnd
     FileClose $0
   ${EndIf}
 
-  ; If the user chose Server or Both, register the Windows Service.
-  ${If} $TcInstallMode == "server"
-  ${OrIf} $TcInstallMode == "both"
-    DetailPrint "Installing Translation Center Windows Service ($TcInstallMode)..."
+  ; If the user chose Server app mode, register the Windows Service.
+  ${If} $TcInstallMode == "both"
+    DetailPrint "Installing Translation Center Windows Service (server app mode)..."
     ; Run install-service.js with the bundled Electron exe in node mode.
     ; node-windows resolves from resources/node_modules.
     nsExec::ExecToLog 'cmd /c set ELECTRON_RUN_AS_NODE=1&& "$INSTDIR\TranslationCenterDesktop.exe" "$INSTDIR\resources\service\install-service.js"'

@@ -476,7 +476,6 @@
     "verifying": "Vérification…",
     "installSecret": "Secret d'installation",
     "secretPlaceholder": "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX",
-    "secretHelp": "Sur le PC serveur, exécutez <code>npm run service:show-secret</code> (ou consultez <code>C:\\ProgramData\\TranslationCenter\\install-secret</code>).",
     "reachedServer": "Connecté à <strong>{{url}}</strong> (mode : {{mode}})",
     "errorUrlScheme": "L'URL doit commencer par http:// ou https://",
     "errorUrlInvalid": "Saisissez une adresse serveur valide, par exemple http://192.168.1.50:3001",

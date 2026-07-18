@@ -47,6 +47,8 @@ export default function ParametersPage() {
     () => buildDocumentTypeGroups(documentCatalog),
     [documentCatalog],
   );
+  const canEditServerConfig = !window.electronAPI || clientInstallMode;
+  const showActivationCard = !clientInstallMode || !activationInfo.isActivated;
 
   useEffect(() => {
     let cancelled = false;
@@ -532,13 +534,19 @@ export default function ParametersPage() {
                 value={serverUrl}
                 onChange={(e) => setServerUrlState(e.target.value)}
                 placeholder={t('parameters.serverUrlPlaceholder')}
-                disabled={serviceManagedMode}
+                disabled={!canEditServerConfig}
               />
-              <div className="form-hint">{serviceManagedMode ? t('parameters.serverUrlServiceManagedHint') : t('parameters.serverUrlHint')}</div>
+              <div className="form-hint">
+                {serviceManagedMode
+                  ? t('parameters.serverUrlServiceManagedHint')
+                  : canEditServerConfig
+                  ? t('parameters.serverUrlHint')
+                  : t('parameters.serverUrlLocalModeHint', 'This setup mode always uses the local server on this device.')}
+              </div>
             </div>
 
             <div className="parameters-actions">
-              <button className="btn btn-primary" onClick={handleSaveConfig} disabled={savingConfig || serviceManagedMode}>
+              <button className="btn btn-primary" onClick={handleSaveConfig} disabled={savingConfig || !canEditServerConfig}>
                 {savingConfig ? t('common.saving') : t('parameters.saveConfig')}
               </button>
               <button
@@ -555,78 +563,78 @@ export default function ParametersPage() {
             </div>
           </div>
 
-          <div className="card parameters-card">
-            <div className="card-header">
-              <div>
-                <div className="card-title">{t('parameters.activationTitle')}</div>
-                <div className="card-subtitle">{clientInstallMode ? t('parameters.activationServerManaged') : t('parameters.activationSubtitle')}</div>
+          {showActivationCard ? (
+            <div className="card parameters-card">
+              <div className="card-header">
+                <div>
+                  <div className="card-title">{t('parameters.activationTitle')}</div>
+                  <div className="card-subtitle">{clientInstallMode ? t('parameters.activationServerManaged') : t('parameters.activationSubtitle')}</div>
+                </div>
+                <span className={`badge ${activationInfo.isActivated ? 'badge-validated' : 'badge-returned'}`}>
+                  {activationInfo.isActivated ? t('parameters.activated') : t('parameters.notActivated')}
+                </span>
               </div>
-              <span className={`badge ${activationInfo.isActivated ? 'badge-validated' : 'badge-returned'}`}>
-                {activationInfo.isActivated ? t('parameters.activated') : t('parameters.notActivated')}
-              </span>
-            </div>
 
-            {!activationInfo.isActivated && (
-              <div className="parameters-trial-banner">
-                {clientInstallMode
-                  ? (activationInfo.isTrialActive
+              {!activationInfo.isActivated && (
+                <div className="parameters-trial-banner">
+                  {clientInstallMode
+                    ? (activationInfo.isTrialActive
+                      ? t('parameters.trialActive', { days: activationInfo.remainingTrialDays, total: activationInfo.trialDurationDays })
+                      : t('parameters.activationServerExpired'))
+                    : activationInfo.isTrialActive
                     ? t('parameters.trialActive', { days: activationInfo.remainingTrialDays, total: activationInfo.trialDurationDays })
-                    : t('parameters.activationServerExpired'))
-                  : activationInfo.isTrialActive
-                  ? t('parameters.trialActive', { days: activationInfo.remainingTrialDays, total: activationInfo.trialDurationDays })
-                  : t('parameters.trialExpired')}
-              </div>
-            )}
-
-            {activationInfo.machineId && (
-              <div className="form-group">
-                <label className="form-label">{t('parameters.deviceId')}</label>
-                <div className="parameters-inline-row">
-                  <input className="input parameters-code-input" value={activationInfo.machineId} readOnly placeholder={t('parameters.deviceId')} />
-                  <button className="btn btn-ghost" onClick={handleCopyActivationId} type="button">
-                    {t('parameters.copyDeviceId')}
-                  </button>
+                    : t('parameters.trialExpired')}
                 </div>
-              </div>
-            )}
+              )}
 
-            {activationInfo.activationKey ? (
-              <div className="form-group">
-                <label className="form-label">{t('parameters.activationKey')}</label>
-                <div className="parameters-inline-row">
-                  <input className="input parameters-code-input" value={activationInfo.activationKey} readOnly placeholder={t('parameters.activationKey')} />
-                  <button className="btn btn-ghost" onClick={handleCopyActivationKey} type="button">
-                    {t('parameters.copyActivationKey')}
-                  </button>
+              {activationInfo.machineId && (
+                <div className="form-group">
+                  <label className="form-label">{t('parameters.deviceId')}</label>
+                  <div className="parameters-inline-row">
+                    <input className="input parameters-code-input" value={activationInfo.machineId} readOnly placeholder={t('parameters.deviceId')} />
+                    <button className="btn btn-ghost" onClick={handleCopyActivationId} type="button">
+                      {t('parameters.copyDeviceId')}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ) : null}
+              )}
 
-            {clientInstallMode ? (
-              <>
-                <div className="form-hint">{t('parameters.activationClientHint')}</div>
-              </>
-            ) : !activationInfo.activationKey && (
-              <>
+              {activationInfo.activationKey ? (
                 <div className="form-group">
                   <label className="form-label">{t('parameters.activationKey')}</label>
-                  <input
-                    className="input"
-                    value={activationKey}
-                    onChange={(e) => setActivationKey(e.target.value.toUpperCase())}
-                    placeholder={t('parameters.activationKeyPlaceholder')}
-                  />
-                  <div className="form-hint">{t('parameters.activationHint')}</div>
+                  <div className="parameters-inline-row">
+                    <input className="input parameters-code-input" value={activationInfo.activationKey} readOnly placeholder={t('parameters.activationKey')} />
+                    <button className="btn btn-ghost" onClick={handleCopyActivationKey} type="button">
+                      {t('parameters.copyActivationKey')}
+                    </button>
+                  </div>
                 </div>
+              ) : null}
 
-                <div className="parameters-actions">
-                  <button className="btn btn-primary" onClick={handleActivate} disabled={activating}>
-                    {activating ? t('common.saving') : t('parameters.activate')}
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
+              {clientInstallMode ? (
+                <div className="form-hint">{t('parameters.activationClientHint')}</div>
+              ) : !activationInfo.activationKey && (
+                <>
+                  <div className="form-group">
+                    <label className="form-label">{t('parameters.activationKey')}</label>
+                    <input
+                      className="input"
+                      value={activationKey}
+                      onChange={(e) => setActivationKey(e.target.value.toUpperCase())}
+                      placeholder={t('parameters.activationKeyPlaceholder')}
+                    />
+                    <div className="form-hint">{t('parameters.activationHint')}</div>
+                  </div>
+
+                  <div className="parameters-actions">
+                    <button className="btn btn-primary" onClick={handleActivate} disabled={activating}>
+                      {activating ? t('common.saving') : t('parameters.activate')}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : null}
 
           <div className="card parameters-card">
             <div className="card-header">
