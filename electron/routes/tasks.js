@@ -2,7 +2,7 @@ const router = require('express').Router();
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const { getDb } = require('../db');
+const { getDb, ensureTaskSchemaUpToDate } = require('../db');
 const { requireAuth } = require('../middleware');
 const { DATA_DIR, STORAGE_DIR } = require('../paths');
 const {
@@ -151,7 +151,6 @@ function taskSelectSql(extraWhere = '') {
       u1.name as assigned_to_name,
       u2.name as validated_by_name,
       u3.name as created_by_name,
-      p.name as assigned_post_name,
       c.full_name as client_full_name,
       c.phone as client_directory_phone,
       c.email as client_directory_email,
@@ -175,7 +174,6 @@ function taskSelectSql(extraWhere = '') {
     LEFT JOIN users u1 ON t.assigned_to = u1.id
     LEFT JOIN users u2 ON t.validated_by = u2.id
     LEFT JOIN users u3 ON t.created_by = u3.id
-    LEFT JOIN posts p ON u1.post_id = p.id
     LEFT JOIN clients c ON t.client_id = c.id
     LEFT JOIN delivery_companies dc ON t.completion_delivery_company_id = dc.id
     LEFT JOIN (
@@ -186,6 +184,24 @@ function taskSelectSql(extraWhere = '') {
     WHERE 1=1 ${extraWhere}
   `;
 }
+
+function isAssignableTaskWorker(user) {
+  return ['translator', 'admin'].includes(user?.role);
+}
+
+function canWorkAssignedTask(user, task) {
+  return isAssignableTaskWorker(user) && Number(task?.assigned_to) === Number(user?.id);
+}
+
+function canPerformTaskWorkAction(user, task) {
+  return user?.role === 'admin' || canWorkAssignedTask(user, task);
+}
+
+function getActingWorkerId(user, task) {
+  return user?.role === 'admin' ? user.id : task?.assigned_to;
+}
+
+const REASSIGNABLE_TASK_STATUSES = new Set(['advance_paid', 'assigned', 'in_progress', 'returned']);
 
 // GET /api/tasks
 router.get('/', (req, res) => {
@@ -540,16 +556,35 @@ router.patch('/:id/assign', (req, res) => {
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Not found' });
   if (!task.advance_confirmed) return res.status(400).json({ error: 'Payment not confirmed' });
-  if (task.status !== 'advance_paid') return res.status(400).json({ error: 'Task not ready to assign' });
+  if (!REASSIGNABLE_TASK_STATUSES.has(task.status)) {
+    return res.status(400).json({ error: 'Task assignee cannot be changed right now' });
+  }
+  const assignee = db.prepare('SELECT id, role, is_active FROM users WHERE id=?').get(user_id);
+  if (!assignee || !assignee.is_active) {
+    return res.status(400).json({ error: 'Selected worker is unavailable' });
+  }
+  if (!isAssignableTaskWorker(assignee)) {
+    return res.status(400).json({ error: 'Task can only be assigned to a translator or admin' });
+  }
 
   const now = new Date().toISOString();
+  const nextStatus = task.status === 'advance_paid' ? 'assigned' : task.status;
   db.prepare('UPDATE tasks SET assigned_to=?, status=?, updated_at=? WHERE id=?')
-    .run(user_id, 'assigned', now, task.id);
+    .run(user_id, nextStatus, now, task.id);
 
   db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
-    .run(task.id, req.user.id, 'advance_paid', 'assigned', `Assigned to user ${user_id}`, now);
+    .run(
+      task.id,
+      req.user.id,
+      task.status,
+      nextStatus,
+      task.assigned_to
+        ? `Reassigned from user ${task.assigned_to} to user ${user_id}`
+        : `Assigned to user ${user_id}`,
+      now,
+    );
 
-  // alert for translator
+  // Alert the assigned worker
   db.prepare('INSERT INTO alerts (task_id, alert_type, resolved, created_at) VALUES (?,?,0,?)')
     .run(task.id, 'assignment', now);
 
@@ -562,42 +597,80 @@ router.patch('/:id/start', (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Not found' });
+  if (task.status !== 'assigned') return res.status(400).json({ error: 'Task is not ready to start' });
+  if (!canPerformTaskWorkAction(req.user, task)) return res.status(403).json({ error: 'Only the assigned worker or an admin can start this task' });
 
   const now = new Date().toISOString();
-  db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('in_progress', now, task.id);
+  const actingWorkerId = getActingWorkerId(req.user, task);
+  db.prepare('UPDATE tasks SET status=?, assigned_to=?, updated_at=? WHERE id=?').run('in_progress', actingWorkerId, now, task.id);
   db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
-    .run(task.id, req.user.id, 'assigned', 'in_progress', 'Translator started work', now);
+    .run(
+      task.id,
+      req.user.id,
+      'assigned',
+      'in_progress',
+      req.user.role === 'admin'
+        ? (Number(task.assigned_to) === Number(req.user.id) ? 'Admin started work' : 'Admin took over task and started work')
+        : 'Translator started work',
+      now,
+    );
 
   req.io.emit('task_updated', { taskId: task.id, status: 'in_progress' });
   res.json({ ok: true });
 });
 
-// PATCH /api/tasks/:id/rework — translator resumes a returned task
+// PATCH /api/tasks/:id/rework — assigned worker resumes a returned task
 router.patch('/:id/rework', (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Not found' });
   if (task.status !== 'returned') return res.status(400).json({ error: 'Task is not in returned state' });
+  if (!canPerformTaskWorkAction(req.user, task)) return res.status(403).json({ error: 'Only the assigned worker or an admin can resume this task' });
 
   const now = new Date().toISOString();
-  db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('in_progress', now, task.id);
+  const actingWorkerId = getActingWorkerId(req.user, task);
+  db.prepare('UPDATE tasks SET status=?, assigned_to=?, updated_at=? WHERE id=?').run('in_progress', actingWorkerId, now, task.id);
   db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
-    .run(task.id, req.user.id, 'returned', 'in_progress', 'Translator resumed work after feedback', now);
+    .run(
+      task.id,
+      req.user.id,
+      'returned',
+      'in_progress',
+      req.user.role === 'admin'
+        ? (Number(task.assigned_to) === Number(req.user.id) ? 'Admin resumed work after feedback' : 'Admin took over task and resumed work after feedback')
+        : 'Translator resumed work after feedback',
+      now,
+    );
 
   req.io.emit('task_updated', { taskId: task.id, status: 'in_progress' });
   res.json({ ok: true });
 });
 
-// PATCH /api/tasks/:id/submit — translator submits for review
+// PATCH /api/tasks/:id/submit — assigned worker submits for review
 router.patch('/:id/submit', (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Not found' });
+  const adminCanSubmitDirectly = req.user.role === 'admin' && ['assigned', 'in_progress', 'returned'].includes(task.status);
+  if (!adminCanSubmitDirectly && task.status !== 'in_progress') {
+    return res.status(400).json({ error: 'Task is not in progress' });
+  }
+  if (!canPerformTaskWorkAction(req.user, task)) return res.status(403).json({ error: 'Only the assigned worker or an admin can submit this task' });
 
   const now = new Date().toISOString();
-  db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run('in_review', now, task.id);
+  const actingWorkerId = getActingWorkerId(req.user, task);
+  db.prepare('UPDATE tasks SET status=?, assigned_to=?, updated_at=? WHERE id=?').run('in_review', actingWorkerId, now, task.id);
   db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
-    .run(task.id, req.user.id, task.status, 'in_review', 'Submitted for review', now);
+    .run(
+      task.id,
+      req.user.id,
+      task.status,
+      'in_review',
+      req.user.role === 'admin'
+        ? (Number(task.assigned_to) === Number(req.user.id) ? 'Submitted for review by admin' : 'Admin took over task and submitted it for review')
+        : 'Submitted for review',
+      now,
+    );
 
   req.io.emit('task_submitted', { taskId: task.id });
   res.json({ ok: true });
@@ -623,17 +696,28 @@ router.patch('/:id/claim', (req, res) => {
   res.json({ ok: true });
 });
 
-// PATCH /api/tasks/:id/approve — senior approves
+// PATCH /api/tasks/:id/approve — senior or admin approves
 router.patch('/:id/approve', (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Not found' });
+  if (task.status !== 'validating') return res.status(400).json({ error: 'Task is not being reviewed' });
+  if (req.user.role !== 'admin' && Number(task.validated_by) !== Number(req.user.id)) {
+    return res.status(403).json({ error: 'Only the assigned reviewer or an admin can approve this task' });
+  }
 
   const now = new Date().toISOString();
   db.prepare('UPDATE tasks SET status=?, validated_by=?, updated_at=? WHERE id=?')
     .run('validated', req.user.id, now, task.id);
   db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
-    .run(task.id, req.user.id, task.status, 'validated', 'Approved by senior translator', now);
+    .run(
+      task.id,
+      req.user.id,
+      task.status,
+      'validated',
+      req.user.role === 'admin' ? 'Approved by admin' : 'Approved by senior translator',
+      now,
+    );
 
   req.io.emit('task_validated', { taskId: task.id });
   res.json({ ok: true });
@@ -643,6 +727,7 @@ router.patch('/:id/approve', (req, res) => {
 router.patch('/:id/complete', async (req, res) => {
   try {
     const db = getDb();
+    ensureTaskSchemaUpToDate(db);
     const task = db.prepare(taskSelectSql(' AND t.id=?')).get(req.params.id);
     if (!task) return res.status(404).json({ error: 'Not found' });
     if (task.status !== 'validated') return res.status(400).json({ error: 'Task must be validated first' });
@@ -707,7 +792,7 @@ router.patch('/:id/complete', async (req, res) => {
   }
 });
 
-// PATCH /api/tasks/:id/return — senior returns with feedback
+// PATCH /api/tasks/:id/return — senior or admin returns with feedback
 router.patch('/:id/return', (req, res) => {
   const { feedback } = req.body;
   if (!feedback) return res.status(400).json({ error: 'Feedback message required' });
@@ -715,6 +800,10 @@ router.patch('/:id/return', (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Not found' });
+  if (task.status !== 'validating') return res.status(400).json({ error: 'Task is not being reviewed' });
+  if (req.user.role !== 'admin' && Number(task.validated_by) !== Number(req.user.id)) {
+    return res.status(403).json({ error: 'Only the assigned reviewer or an admin can return this task' });
+  }
 
   const now = new Date().toISOString();
   db.prepare('UPDATE tasks SET status=?, validated_by=NULL, updated_at=? WHERE id=?')
@@ -726,7 +815,7 @@ router.patch('/:id/return', (req, res) => {
   db.prepare('INSERT INTO alerts (task_id, alert_type, resolved, created_at) VALUES (?,?,0,?)')
     .run(task.id, 'feedback', now);
 
-  req.io.emit('task_returned', { taskId: task.id, feedback });
+  req.io.emit('task_returned', { taskId: task.id, feedback, assignedTo: task.assigned_to });
   res.json({ ok: true });
 });
 

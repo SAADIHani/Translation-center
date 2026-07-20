@@ -20,21 +20,25 @@ const LAST_TARGET_KEY = 'tc_lastConnectedTarget';
 function isConfigured() {
   try { return localStorage.getItem(STATE_KEY) === '1'; } catch { return false; }
 }
+
 function markConfigured(target) {
   try {
     localStorage.setItem(STATE_KEY, '1');
     if (target) localStorage.setItem(LAST_TARGET_KEY, target);
   } catch {}
 }
+
 function clearConfigured() {
   try {
     localStorage.removeItem(STATE_KEY);
     localStorage.removeItem(LAST_TARGET_KEY);
   } catch {}
 }
+
 function clearAuthToken() {
   try { localStorage.removeItem('tc_token'); } catch {}
 }
+
 function getLastTarget() {
   try { return localStorage.getItem(LAST_TARGET_KEY) || ''; } catch { return ''; }
 }
@@ -54,7 +58,7 @@ export function resetConnection() {
 export default function ConnectionGate({ children }) {
   const { t } = useTranslation();
   const [configured, setConfigured] = useState(isConfigured());
-  const [step, setStep] = useState('url'); // 'url' | 'secret' | 'done'
+  const [step, setStep] = useState('url');
   const [url, setUrl] = useState('');
   const [secret, setSecret] = useState(getInstallSecret());
   const [busy, setBusy] = useState(false);
@@ -110,8 +114,6 @@ export default function ConnectionGate({ children }) {
     setConfigured(true);
   }, []);
 
-  // Auto-skip the wizard when the page itself is loaded from the server
-  // (the bundled UI on the server PC). Loopback target → no secret needed.
   useEffect(() => {
     if (!runtimeReady || configured) return;
     if (isServiceManagedRuntime()) {
@@ -182,7 +184,7 @@ export default function ConnectionGate({ children }) {
     } finally {
       setBusy(false);
     }
-  }, [url, finishConfigured, t]);
+  }, [finishConfigured, t, url]);
 
   const testSecret = useCallback(async () => {
     setError('');
@@ -219,7 +221,7 @@ export default function ConnectionGate({ children }) {
     } finally {
       setBusy(false);
     }
-  }, [secret, finishConfigured, t]);
+  }, [finishConfigured, secret, t]);
 
   if (!runtimeReady) return null;
   if (configured) return children;
@@ -232,144 +234,95 @@ export default function ConnectionGate({ children }) {
   const isRtl = i18n.language === 'ar';
 
   return (
-    <div style={styles.backdrop} dir={isRtl ? 'rtl' : 'ltr'}>
-      <div style={styles.card}>
-        <div style={styles.langBar}>
-          {['en', 'fr', 'ar'].map((lang) => (
-            <button
-              key={lang}
-              onClick={() => changeLang(lang)}
-              style={{
-                ...styles.langBtn,
-                opacity: i18n.language === lang ? 1 : 0.45,
-                fontWeight: i18n.language === lang ? 700 : 500,
-              }}
-            >
-              {lang.toUpperCase()}
-            </button>
-          ))}
-        </div>
-
-        <div style={styles.header}>
-          <div style={styles.logo}>TC</div>
-          <div>
-            <h2 style={styles.title}>{t('connectionGate.title')}</h2>
-            <p style={styles.subtitle}>
-              {step === 'url'
-                ? t('connectionGate.subtitleUrl')
-                : t('connectionGate.subtitleSecret')}
-            </p>
-          </div>
-        </div>
-
-        {step === 'url' && (
-          <>
-            <label style={styles.label}>{t('connectionGate.serverUrl')}</label>
-            <input
-              autoFocus
-              style={styles.input}
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder={t('connectionGate.urlPlaceholder')}
-              onKeyDown={(e) => { if (e.key === 'Enter') testUrl(); }}
-              dir="ltr"
-            />
-            <p style={styles.help}>
-              <Trans i18nKey="connectionGate.urlHelp" components={{ code: <code /> }} />
-            </p>
-            {error && <div style={styles.error}>{error}</div>}
-            <div style={styles.actions}>
-              <button style={styles.primary} onClick={testUrl} disabled={busy || !url.trim()}>
-                {busy ? t('connectionGate.testing') : t('connectionGate.connect')}
+    <div className="auth-screen auth-screen--fixed" dir={isRtl ? 'rtl' : 'ltr'}>
+      <div className="auth-shell">
+        <div className="auth-card auth-card--medium">
+          <div className="auth-toolbar">
+            {['en', 'fr', 'ar'].map((lang) => (
+              <button
+                key={lang}
+                onClick={() => changeLang(lang)}
+                className={`btn btn-ghost btn-sm auth-lang-btn ${i18n.language === lang ? 'is-active' : ''}`}
+              >
+                {lang.toUpperCase()}
               </button>
-            </div>
-          </>
-        )}
+            ))}
+          </div>
 
-        {step === 'secret' && (
-          <>
-            {info && (
-              <div style={styles.success}>
-                ✓ <Trans
+          <div className="auth-header">
+            <div className="auth-logo">TC</div>
+            <div>
+              <h2 className="auth-title">{t('connectionGate.title')}</h2>
+              <p className="auth-subtitle">
+                {step === 'url'
+                  ? t('connectionGate.subtitleUrl')
+                  : t('connectionGate.subtitleSecret')}
+              </p>
+            </div>
+          </div>
+
+          {step === 'url' && (
+            <>
+              <div className="form-group">
+                <label className="form-label">{t('connectionGate.serverUrl')}</label>
+                <input
+                  autoFocus
+                  className="form-input"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder={t('connectionGate.urlPlaceholder')}
+                  onKeyDown={(e) => { if (e.key === 'Enter') testUrl(); }}
+                  dir="ltr"
+                />
+              </div>
+              <p className="auth-help">
+                <Trans i18nKey="connectionGate.urlHelp" components={{ code: <code /> }} />
+              </p>
+              {error && <div className="auth-note auth-note--danger">{error}</div>}
+              <div className="auth-actions">
+                <button className="btn btn-primary" onClick={testUrl} disabled={busy || !url.trim()}>
+                  {busy ? t('connectionGate.testing') : t('connectionGate.connect')}
+                </button>
+              </div>
+            </>
+          )}
+
+          {step === 'secret' && (
+            <>
+              {info && (
+                <div className="auth-note auth-note--success">
+                  ✓ <Trans
                     i18nKey="connectionGate.reachedServer"
                     components={{ strong: <strong /> }}
                     values={{ url: getServerBaseUrl(), mode: info.mode || 'unknown' }}
                   />
+                </div>
+              )}
+              <div className="form-group">
+                <label className="form-label">{t('connectionGate.installSecret')}</label>
+                <input
+                  autoFocus
+                  className="form-input auth-input-mono"
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                  placeholder={t('connectionGate.secretPlaceholder')}
+                  onKeyDown={(e) => { if (e.key === 'Enter') testSecret(); }}
+                  dir="ltr"
+                />
               </div>
-            )}
-            <label style={styles.label}>{t('connectionGate.installSecret')}</label>
-            <input
-              autoFocus
-              style={{ ...styles.input, fontFamily: 'monospace' }}
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              placeholder={t('connectionGate.secretPlaceholder')}
-              onKeyDown={(e) => { if (e.key === 'Enter') testSecret(); }}
-              dir="ltr"
-            />
-            {error && <div style={styles.error}>{error}</div>}
-            <div style={styles.actions}>
-              <button style={styles.secondary} onClick={() => setStep('url')} disabled={busy}>
-                {t('connectionGate.back')}
-              </button>
-              <button style={styles.primary} onClick={testSecret} disabled={busy || !secret.trim()}>
-                {busy ? t('connectionGate.verifying') : t('connectionGate.continue')}
-              </button>
-            </div>
-          </>
-        )}
+              {error && <div className="auth-note auth-note--danger">{error}</div>}
+              <div className="auth-actions">
+                <button className="btn btn-secondary" onClick={() => setStep('url')} disabled={busy}>
+                  {t('connectionGate.back')}
+                </button>
+                <button className="btn btn-primary" onClick={testSecret} disabled={busy || !secret.trim()}>
+                  {busy ? t('connectionGate.verifying') : t('connectionGate.continue')}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
 }
-
-const styles = {
-  backdrop: {
-    position: 'fixed', inset: 0, display: 'grid', placeItems: 'center',
-    background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)',
-    zIndex: 9999, padding: 16,
-  },
-  card: {
-    background: '#fff', borderRadius: 16, padding: 32, width: 'min(520px, 100%)',
-    boxShadow: '0 25px 50px -12px rgba(0,0,0,0.5)',
-    position: 'relative',
-  },
-  langBar: {
-    display: 'flex', justifyContent: 'flex-end', gap: 4, marginBottom: 12,
-  },
-  langBtn: {
-    background: 'transparent', border: '1px solid #e2e8f0', color: '#334155',
-    padding: '4px 10px', borderRadius: 6, fontSize: 12, cursor: 'pointer',
-  },
-  header: { display: 'flex', alignItems: 'center', gap: 16, marginBottom: 24 },
-  logo: {
-    width: 48, height: 48, borderRadius: 12,
-    background: 'linear-gradient(135deg, #3b82f6, #8b5cf6)', color: '#fff',
-    display: 'grid', placeItems: 'center', fontWeight: 700, fontSize: 18,
-  },
-  title: { margin: 0, fontSize: 20, color: '#0f172a' },
-  subtitle: { margin: '4px 0 0', fontSize: 14, color: '#64748b' },
-  label: { display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 6 },
-  input: {
-    width: '100%', padding: '12px 14px', fontSize: 15, borderRadius: 8,
-    border: '1px solid #cbd5e1', outline: 'none', boxSizing: 'border-box',
-  },
-  help: { fontSize: 12, color: '#64748b', margin: '8px 0 16px' },
-  error: {
-    background: '#fef2f2', color: '#991b1b', padding: '10px 12px',
-    borderRadius: 8, fontSize: 13, marginBottom: 12, border: '1px solid #fecaca',
-  },
-  success: {
-    background: '#f0fdf4', color: '#166534', padding: '10px 12px',
-    borderRadius: 8, fontSize: 13, marginBottom: 16, border: '1px solid #bbf7d0',
-  },
-  actions: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 8 },
-  primary: {
-    background: '#3b82f6', color: '#fff', border: 0, padding: '10px 20px',
-    borderRadius: 8, fontWeight: 600, cursor: 'pointer', fontSize: 14,
-  },
-  secondary: {
-    background: '#f1f5f9', color: '#334155', border: 0, padding: '10px 20px',
-    borderRadius: 8, fontWeight: 600, cursor: 'pointer', fontSize: 14,
-  },
-};

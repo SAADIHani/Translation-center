@@ -107,6 +107,20 @@ Notes:
 - Clients do **not** activate separately — they inherit the server's licence.
 - Rolling the system clock back more than 1 hour invalidates the trial.
 
+### Test the expired-trial screen safely
+
+For local testing, you can start the app in a temporary expired-trial mode without modifying the saved activation files:
+
+```
+npm run dev:trial-expired
+```
+
+This only affects that process. If you need the same behavior for another entry point, start it through:
+
+```
+node scripts/run-with-activation-test-mode.js expired <your-command>
+```
+
 > **Critical:** the developer must back up `TRANSLATION-APP-ACTIVATOR/keys/activation_private.pem` somewhere safe. Losing it means no new activation keys can ever be issued.
 
 ---

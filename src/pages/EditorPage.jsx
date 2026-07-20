@@ -50,6 +50,7 @@ function triggerBlobDownload(blob, fileName) {
 
 // ── Action buttons bar (shown above the translation panel) ───────────────────
 function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, userRole }) {
+  const { t } = useTranslation();
   const [translationStatus, setTranslationStatus] = useState('idle'); // idle | preparing | opening | watching
   const [translationLastSaved, setTranslationLastSaved] = useState(null);
   const watchHandlersRef = useRef(new Map());
@@ -325,7 +326,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
 
   async function handleDownloadTranslation() {
     if (!translatedFile) {
-      addToast('No translation file is available yet', 'error');
+      addToast(t('editor.noTranslation'), 'error');
       return;
     }
 
@@ -351,6 +352,39 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
       await handleDownloadServerFile(translatedFile.file_path, translatedFile.file_name);
     } catch (error) {
       addToast(error.message, 'error');
+    }
+  }
+
+  async function handleOpenTranslationLocation() {
+    if (!translatedFile) {
+      addToast(t('editor.noTranslation'), 'error');
+      return;
+    }
+    if (!isElectron) {
+      addToast(t('editor.openFileLocationDesktopOnly'), 'error');
+      return;
+    }
+
+    try {
+      const localCopy = translationLocalCopyRef.current?.folderPath
+        ? translationLocalCopyRef.current
+        : await getOrCreateLocalServerFile({
+            file_path: translatedFile.file_path,
+            file_name: translatedFile.file_name,
+          });
+
+      translationLocalCopyRef.current = localCopy;
+
+      if (!localCopy?.folderPath) {
+        throw new Error(t('editor.openFileLocationFailed'));
+      }
+
+      const result = await window.electronAPI.openFolder(localCopy.folderPath);
+      if (result?.error) throw new Error(result.error);
+
+      addToast(t('editor.openFileLocationSuccess'), 'success');
+    } catch (error) {
+      addToast(error.message || t('editor.openFileLocationFailed'), 'error');
     }
   }
 
@@ -392,37 +426,56 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
             </span>
           </div>
 
-          <div className="editor-status-list">
-            <div className="editor-status-row">
-              <div className="editor-status-copy">
-                <strong>{translatedFile?.file_name || suggestedTranslationFileName}</strong>
-                <span>{translationSyncCopy}</span>
+          <div className="editor-workspace-shell">
+            <div className="editor-workspace-main">
+              <div className="editor-status-list">
+                <div className="editor-status-row">
+                  <div className="editor-status-copy">
+                    <strong>{translatedFile?.file_name || suggestedTranslationFileName}</strong>
+                    <span>{translationSyncCopy}</span>
+                  </div>
+                  {translatedFile && (
+                    <span className="editor-doc-tag">{getExt(translatedFile.file_name).toUpperCase()}</span>
+                  )}
+                </div>
               </div>
-              {translatedFile && (
-                <span className="editor-doc-tag">{getExt(translatedFile.file_name).toUpperCase()}</span>
-              )}
             </div>
-          </div>
 
-          <div className="editor-panel-actions">
-            {userRole !== 'reception' && (
-              <button
-                className="btn btn-primary"
-                onClick={handleOpenInWord}
-                disabled={wordBtnDisabled}
-              >
-                {wordBtnLabel}
-              </button>
-            )}
+            <aside className="editor-action-hub">
+              <div className="editor-action-hub-copy">
+                <span className="editor-action-hub-kicker">Workspace actions</span>
+                <strong>Keep every translation-file step in one place.</strong>
+              </div>
 
-            {translatedFile && (
-              <button
-                className="btn btn-ghost"
-                onClick={handleDownloadTranslation}
-              >
-                Download translation
-              </button>
-            )}
+              <div className="editor-action-list">
+                {userRole !== 'reception' && (
+                  <button
+                    className="btn btn-primary editor-action-btn"
+                    onClick={handleOpenInWord}
+                    disabled={wordBtnDisabled}
+                  >
+                    {wordBtnLabel}
+                  </button>
+                )}
+
+                {translatedFile && (
+                  <>
+                    <button
+                      className="btn btn-ghost editor-action-btn"
+                      onClick={handleDownloadTranslation}
+                    >
+                      {t('editor.downloadTranslation')}
+                    </button>
+                    <button
+                      className="btn btn-ghost editor-action-btn"
+                      onClick={handleOpenTranslationLocation}
+                    >
+                      {t('editor.openFileLocation')}
+                    </button>
+                  </>
+                )}
+              </div>
+            </aside>
           </div>
         </section>
 
@@ -532,6 +585,9 @@ export default function EditorPage() {
 
   const originalFiles  = task.files?.filter(f => f.file_type === 'original') || [];
   const translatedFile = task.files?.find(f => f.file_type === 'translated');
+  const isAssignedWorker = (user?.role === 'admin' || user?.role === 'translator')
+    && Number(task.assigned_to) === Number(user?.id);
+  const canAdminSubmit = user?.role === 'admin' && ['assigned', 'in_progress', 'returned'].includes(task.status);
 
   // Back destination depends on role
   const backPath = user?.role === 'senior' ? `/tasks/${id}` : `/tasks/${id}`;
@@ -555,15 +611,15 @@ export default function EditorPage() {
         </div>
 
         <div className="topbar-actions">
-          {(user?.role === 'admin' || user?.role === 'translator') && task.status === 'in_progress' && (
+          {(isAssignedWorker && task.status === 'in_progress') || canAdminSubmit ? (
             <button
-              className="btn btn-primary btn-sm"
+              className="btn btn-primary btn-submit-review"
               onClick={handleSubmitForReview}
               disabled={submittingReview}
             >
               {submittingReview ? t('common.saving') : t('tasks.submitForReview')}
             </button>
-          )}
+          ) : null}
         </div>
       </div>
 

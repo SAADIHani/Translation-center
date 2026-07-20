@@ -5,6 +5,7 @@
   "main": "electron/main.js",
   "scripts": {
     "dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && nodemon --watch electron --ext js --exec electron .\"",
+    "dev:trial-expired": "node scripts/run-with-activation-test-mode.js expired npm run dev",
     "build": "vite build && node scripts/build-win.js",
     "build:win": "vite build && node scripts/build-win.js",
     "build:mac": "vite build && electron-builder --mac",

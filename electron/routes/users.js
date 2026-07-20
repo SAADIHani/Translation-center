@@ -9,10 +9,8 @@ router.use(requireAuth);
 router.get('/', (req, res) => {
   const db = getDb();
   const users = db.prepare(`
-    SELECT u.id, u.name, u.email, u.role, u.post_id, u.preferred_language, u.theme_preference, u.is_active, u.created_at,
-           p.name as post_name
+    SELECT u.id, u.name, u.email, u.role, u.preferred_language, u.theme_preference, u.is_active, u.created_at
     FROM users u
-    LEFT JOIN posts p ON u.post_id = p.id
     ORDER BY u.id
   `).all();
   res.json(users);
@@ -21,14 +19,14 @@ router.get('/', (req, res) => {
 // GET /api/users/:id
 router.get('/:id', (req, res) => {
   const db = getDb();
-  const user = db.prepare('SELECT id,name,email,role,post_id,preferred_language,theme_preference,is_active,created_at FROM users WHERE id=?').get(req.params.id);
+  const user = db.prepare('SELECT id,name,email,role,preferred_language,theme_preference,is_active,created_at FROM users WHERE id=?').get(req.params.id);
   if (!user) return res.status(404).json({ error: 'Not found' });
   res.json(user);
 });
 
 // POST /api/users — admin only
 router.post('/', requireStrictAdmin, async (req, res) => {
-  const { name, email, password, role, post_id, preferred_language, theme_preference } = req.body;
+  const { name, email, password, role, preferred_language, theme_preference } = req.body;
   if (!name || !email || !password || !role) return res.status(400).json({ error: 'Missing fields' });
   const cleanPassword = String(password || '').trim();
   if (cleanPassword.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
@@ -36,9 +34,9 @@ router.post('/', requireStrictAdmin, async (req, res) => {
   const hash = await bcrypt.hash(cleanPassword, 10);
   try {
     const result = db.prepare(`
-      INSERT INTO users (name,email,password_hash,role,post_id,preferred_language,theme_preference)
-      VALUES (?,?,?,?,?,?,?)
-    `).run(name, email.toLowerCase(), hash, role, post_id || null, preferred_language || 'en', theme_preference || 'light');
+      INSERT INTO users (name,email,password_hash,role,preferred_language,theme_preference)
+      VALUES (?,?,?,?,?,?)
+    `).run(name, email.toLowerCase(), hash, role, preferred_language || 'en', theme_preference || 'light');
     res.json({ id: result.lastInsertRowid });
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -47,7 +45,7 @@ router.post('/', requireStrictAdmin, async (req, res) => {
 
 // PUT /api/users/:id — admin only
 router.put('/:id', requireStrictAdmin, async (req, res) => {
-  const { name, email, role, post_id, preferred_language, theme_preference, is_active, password } = req.body;
+  const { name, email, role, preferred_language, theme_preference, is_active, password } = req.body;
   const db = getDb();
   let hash = undefined;
   const cleanPassword = String(password || '').trim();
@@ -61,13 +59,12 @@ router.put('/:id', requireStrictAdmin, async (req, res) => {
       name=COALESCE(?,name),
       email=COALESCE(?,email),
       role=COALESCE(?,role),
-      post_id=COALESCE(?,post_id),
       preferred_language=COALESCE(?,preferred_language),
       theme_preference=COALESCE(?,theme_preference),
       is_active=COALESCE(?,is_active)
       ${hash ? ',password_hash=?' : ''}
     WHERE id=?
-  `).run(name, email ? email.toLowerCase() : null, role, post_id, preferred_language, theme_preference, is_active,
+  `).run(name, email ? email.toLowerCase() : null, role, preferred_language, theme_preference, is_active,
     ...(hash ? [hash] : []), req.params.id);
 
   if (hash) {

@@ -90,6 +90,159 @@ function getDb() {
   return db;
 }
 
+function rebuildTasksTable(database, columnNames = new Set()) {
+  const taskAlias = 'legacy_tasks';
+  const taskCol = (name, fallback = 'NULL') => (columnNames.has(name) ? `${taskAlias}.${name}` : fallback);
+  const safeForeignKey = (name, table) => (
+    !columnNames.has(name)
+      ? 'NULL'
+      : `(CASE
+            WHEN ${taskAlias}.${name} IS NULL THEN NULL
+            WHEN EXISTS (SELECT 1 FROM ${table} WHERE id = ${taskAlias}.${name}) THEN ${taskAlias}.${name}
+            ELSE NULL
+          END)`
+  );
+  const previousForeignKeyState = database.pragma('foreign_keys', { simple: true });
+
+  try {
+    database.pragma('foreign_keys = OFF');
+    database.exec('DROP TABLE IF EXISTS tasks_new');
+    database.exec(`
+      CREATE TABLE tasks_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_name TEXT NOT NULL,
+        client_id INTEGER,
+        client_phone TEXT,
+        client_email TEXT,
+        source_language TEXT NOT NULL,
+        target_language TEXT NOT NULL,
+        deadline TEXT NOT NULL,
+        brought_by TEXT,
+        notes TEXT,
+        total_price REAL DEFAULT 0,
+        advance_amount REAL DEFAULT 0,
+        advance_confirmed INTEGER DEFAULT 0,
+        status TEXT DEFAULT 'received'
+          CHECK(status IN ('received','advance_paid','assigned','in_progress','in_review','validating','validated','completed','returned','cancelled')),
+        assigned_to INTEGER,
+        validated_by INTEGER,
+        created_by INTEGER,
+        storage_path TEXT,
+        cancel_reason TEXT,
+        completion_recipient_type TEXT CHECK(completion_recipient_type IN ('client','delivery_company')),
+        completion_recipient_name TEXT,
+        completion_delivery_company_id INTEGER,
+        completed_at TEXT,
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now')),
+        FOREIGN KEY(client_id) REFERENCES clients(id),
+        FOREIGN KEY(assigned_to) REFERENCES users(id),
+        FOREIGN KEY(validated_by) REFERENCES users(id),
+        FOREIGN KEY(created_by) REFERENCES users(id),
+        FOREIGN KEY(completion_delivery_company_id) REFERENCES delivery_companies(id)
+      );
+    `);
+
+    database.exec(`
+      INSERT INTO tasks_new (
+        id,
+        client_name,
+        client_id,
+        client_phone,
+        client_email,
+        source_language,
+        target_language,
+        deadline,
+        brought_by,
+        notes,
+        total_price,
+        advance_amount,
+        advance_confirmed,
+        status,
+        assigned_to,
+        validated_by,
+        created_by,
+        storage_path,
+        cancel_reason,
+        completion_recipient_type,
+        completion_recipient_name,
+        completion_delivery_company_id,
+        completed_at,
+        created_at,
+        updated_at
+      )
+      SELECT
+        ${taskCol('id')},
+        ${taskCol('client_name', "''")},
+        ${safeForeignKey('client_id', 'clients')},
+        ${taskCol('client_phone')},
+        ${taskCol('client_email')},
+        ${taskCol('source_language', "''")},
+        ${taskCol('target_language', "''")},
+        ${taskCol('deadline', "datetime('now')")},
+        ${taskCol('brought_by', "''")},
+        ${taskCol('notes')},
+        ${taskCol('total_price', '0')},
+        ${taskCol('advance_amount', '0')},
+        ${taskCol('advance_confirmed', '0')},
+        ${taskCol('status', "'received'")},
+        ${safeForeignKey('assigned_to', 'users')},
+        ${safeForeignKey('validated_by', 'users')},
+        ${safeForeignKey('created_by', 'users')},
+        ${taskCol('storage_path')},
+        ${taskCol('cancel_reason')},
+        ${taskCol('completion_recipient_type')},
+        ${taskCol('completion_recipient_name')},
+        ${safeForeignKey('completion_delivery_company_id', 'delivery_companies')},
+        ${taskCol('completed_at')},
+        ${taskCol('created_at', "datetime('now')")},
+        ${taskCol('updated_at', "datetime('now')")}
+      FROM tasks ${taskAlias};
+    `);
+
+    database.exec('DROP TABLE tasks');
+    database.exec('ALTER TABLE tasks_new RENAME TO tasks');
+  } finally {
+    database.pragma(`foreign_keys = ${previousForeignKeyState ? 'ON' : 'OFF'}`);
+  }
+}
+
+function ensureTaskSchemaUpToDate(database = getDb()) {
+  const taskTable = database.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'").get();
+  const taskSql = String(taskTable?.sql || '');
+  if (!taskSql) return false;
+
+  const cols = database.prepare('PRAGMA table_info(tasks)').all();
+  const names = new Set(cols.map((column) => column.name));
+  const requiredSqlFragments = [
+    "'validating'",
+    "'validated'",
+    "'completed'",
+    "'returned'",
+    "'cancelled'",
+    'FOREIGN KEY(client_id)',
+    'FOREIGN KEY(validated_by)',
+    'FOREIGN KEY(created_by)',
+    'FOREIGN KEY(completion_delivery_company_id)',
+  ];
+  const requiredColumns = [
+    'client_id',
+    'validated_by',
+    'created_by',
+    'completion_recipient_type',
+    'completion_recipient_name',
+    'completion_delivery_company_id',
+    'completed_at',
+  ];
+  const needsRebuild = requiredSqlFragments.some((fragment) => !taskSql.includes(fragment))
+    || requiredColumns.some((name) => !names.has(name));
+
+  if (!needsRebuild) return false;
+
+  rebuildTasksTable(database, names);
+  return true;
+}
+
 async function initDb() {
   migrateLegacyDataIfNeeded();
 
@@ -329,8 +482,8 @@ async function initDb() {
   if (adminCount.c === 0) {
     const hash = await bcrypt.hash('admin123', 10);
     db.prepare(`
-      INSERT INTO users (name, email, password_hash, role, post_id, preferred_language)
-      VALUES (?, ?, ?, 'admin', 1, 'en')
+      INSERT INTO users (name, email, password_hash, role, preferred_language)
+      VALUES (?, ?, ?, 'admin', 'en')
     `).run('Admin', 'admin@tc.local', hash);
     console.log('Default admin created: admin@tc.local / admin123');
   }
@@ -405,119 +558,11 @@ function runMigrations(db) {
 
   try { db.exec("ALTER TABLE sessions RENAME COLUMN token TO token_hash"); } catch (_) {}
 
-  // Older installs created the tasks table before "completed" was allowed in
-  // the status CHECK constraint, and before the newer foreign keys existed.
-  // ALTER TABLE cannot update a CHECK constraint, so rebuild the table once.
+  // Older installs may still be missing newer task statuses or completion
+  // metadata fields. SQLite cannot alter CHECK constraints in place, so
+  // rebuild the table when its schema falls behind.
   try {
-    const taskTable = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'").get();
-    const taskSql = String(taskTable?.sql || '');
-    const cols = db.prepare("PRAGMA table_info(tasks)").all();
-    const names = new Set(cols.map((column) => column.name));
-    const needsRebuild = Boolean(taskSql) && (
-      !taskSql.includes("'completed'") ||
-      !taskSql.includes('FOREIGN KEY(client_id)') ||
-      !taskSql.includes('FOREIGN KEY(completion_delivery_company_id)')
-    );
-
-    if (needsRebuild) {
-      const taskCol = (name, fallback = 'NULL') => (names.has(name) ? name : fallback);
-
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS tasks_new (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          client_name TEXT NOT NULL,
-          client_id INTEGER,
-          client_phone TEXT,
-          client_email TEXT,
-          source_language TEXT NOT NULL,
-          target_language TEXT NOT NULL,
-          deadline TEXT NOT NULL,
-          brought_by TEXT,
-          notes TEXT,
-          total_price REAL DEFAULT 0,
-          advance_amount REAL DEFAULT 0,
-          advance_confirmed INTEGER DEFAULT 0,
-          status TEXT DEFAULT 'received'
-            CHECK(status IN ('received','advance_paid','assigned','in_progress','in_review','validating','validated','completed','returned','cancelled')),
-          assigned_to INTEGER,
-          validated_by INTEGER,
-          created_by INTEGER,
-          storage_path TEXT,
-          cancel_reason TEXT,
-          completion_recipient_type TEXT CHECK(completion_recipient_type IN ('client','delivery_company')),
-          completion_recipient_name TEXT,
-          completion_delivery_company_id INTEGER,
-          completed_at TEXT,
-          created_at TEXT DEFAULT (datetime('now')),
-          updated_at TEXT DEFAULT (datetime('now')),
-          FOREIGN KEY(client_id) REFERENCES clients(id),
-          FOREIGN KEY(assigned_to) REFERENCES users(id),
-          FOREIGN KEY(validated_by) REFERENCES users(id),
-          FOREIGN KEY(created_by) REFERENCES users(id),
-          FOREIGN KEY(completion_delivery_company_id) REFERENCES delivery_companies(id)
-        );
-      `);
-
-      db.exec(`
-        INSERT INTO tasks_new (
-          id,
-          client_name,
-          client_id,
-          client_phone,
-          client_email,
-          source_language,
-          target_language,
-          deadline,
-          brought_by,
-          notes,
-          total_price,
-          advance_amount,
-          advance_confirmed,
-          status,
-          assigned_to,
-          validated_by,
-          created_by,
-          storage_path,
-          cancel_reason,
-          completion_recipient_type,
-          completion_recipient_name,
-          completion_delivery_company_id,
-          completed_at,
-          created_at,
-          updated_at
-        )
-        SELECT
-          ${taskCol('id')},
-          ${taskCol('client_name', "''")},
-          ${taskCol('client_id')},
-          ${taskCol('client_phone')},
-          ${taskCol('client_email')},
-          ${taskCol('source_language', "''")},
-          ${taskCol('target_language', "''")},
-          ${taskCol('deadline', "datetime('now')")},
-          ${taskCol('brought_by', "''")},
-          ${taskCol('notes')},
-          ${taskCol('total_price', '0')},
-          ${taskCol('advance_amount', '0')},
-          ${taskCol('advance_confirmed', '0')},
-          ${taskCol('status', "'received'")},
-          ${taskCol('assigned_to')},
-          ${taskCol('validated_by')},
-          ${taskCol('created_by')},
-          ${taskCol('storage_path')},
-          ${taskCol('cancel_reason')},
-          ${taskCol('completion_recipient_type')},
-          ${taskCol('completion_recipient_name')},
-          ${taskCol('completion_delivery_company_id')},
-          ${taskCol('completed_at')},
-          ${taskCol('created_at', "datetime('now')")},
-          ${taskCol('updated_at', "datetime('now')")}
-        FROM tasks;
-      `);
-
-      db.exec('DROP TABLE tasks');
-      db.exec('ALTER TABLE tasks_new RENAME TO tasks');
-    }
+    ensureTaskSchemaUpToDate(db);
   } catch (error) {
     console.error('[db] tasks rebuild failed:', error);
   }
@@ -663,4 +708,4 @@ function runMigrations(db) {
   }
 }
 
-module.exports = { initDb, getDb };
+module.exports = { initDb, getDb, ensureTaskSchemaUpToDate };

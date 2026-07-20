@@ -1,25 +1,16 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { api } from '../api';
 import i18n from '../i18n';
+import { applyStoredTheme, applyTheme } from '../utils/theme';
 
 const AuthContext = createContext(null);
-
-function applyTheme(theme) {
-  const nextTheme = theme === 'dark' ? 'dark' : 'light';
-  document.documentElement.setAttribute('data-theme', nextTheme);
-  try { localStorage.setItem('tc_theme', nextTheme); } catch {}
-}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    try {
-      applyTheme(localStorage.getItem('tc_theme') || 'light');
-    } catch {
-      applyTheme('light');
-    }
+    applyStoredTheme();
     const token = localStorage.getItem('tc_token');
     if (token) {
       api.me()
@@ -42,8 +33,8 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
-  const login = useCallback(async (email, password) => {
-    const { token, user: u } = await api.login(email, password);
+  const login = useCallback(async (credentials, password) => {
+    const { token, user: u } = await api.login(credentials, password);
     localStorage.setItem('tc_token', token);
     setUser(u);
     if (u.preferred_language) {

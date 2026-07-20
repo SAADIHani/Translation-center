@@ -6,7 +6,7 @@ import { useSocket } from '../context/SocketContext';
 const ROLES = ['translator', 'senior', 'reception', 'admin'];
 
 const EMPTY_FORM = {
-  name: '', email: '', password: '', role: 'translator', post_id: '', preferred_language: 'en', is_active: 1
+  name: '', email: '', password: '', role: 'translator', preferred_language: 'en', is_active: 1
 };
 
 export default function UsersPage() {
@@ -14,7 +14,6 @@ export default function UsersPage() {
   const { addToast } = useSocket();
 
   const [users, setUsers] = useState([]);
-  const [posts, setPosts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editUser, setEditUser] = useState(null);
@@ -26,8 +25,8 @@ export default function UsersPage() {
 
   const fetchAll = useCallback(() => {
     setLoading(true);
-    Promise.all([api.getUsers(), api.getPosts()])
-      .then(([u, p]) => { setUsers(u); setPosts(p); })
+    api.getUsers()
+      .then((u) => { setUsers(u); })
       .catch(() => addToast(t('common.loadError'), 'error'))
       .finally(() => setLoading(false));
   }, [addToast, t]);
@@ -48,7 +47,6 @@ export default function UsersPage() {
       email: user.email,
       password: '',
       role: user.role,
-      post_id: user.post_id || '',
       preferred_language: user.preferred_language || 'en',
       is_active: user.is_active
     });
@@ -80,7 +78,6 @@ export default function UsersPage() {
       const payload = { ...form };
       payload.password = payload.password?.trim() || '';
       if (!payload.password) delete payload.password;
-      if (!payload.post_id) payload.post_id = null;
 
       if (editUser) {
         await api.updateUser(editUser.id, payload);
@@ -114,10 +111,6 @@ export default function UsersPage() {
     const matchSearch = !q || u.name?.toLowerCase().includes(q) || u.email?.toLowerCase().includes(q);
     return matchRole && matchSearch;
   });
-
-  function postName(postId) {
-    return posts.find(p => p.id === postId)?.name || '—';
-  }
 
   function roleLabel(role) {
     return { admin: t('roles.admin'), reception: t('roles.reception'), translator: t('roles.translator'), senior: t('roles.senior') }[role] || role;
@@ -164,7 +157,6 @@ export default function UsersPage() {
                     <th>{t('users.name')}</th>
                     <th>{t('users.email')}</th>
                     <th>{t('users.role')}</th>
-                    <th>{t('users.post')}</th>
                     <th>{t('users.language')}</th>
                     <th>{t('users.status')}</th>
                     <th>{t('common.actions')}</th>
@@ -191,7 +183,6 @@ export default function UsersPage() {
                           {roleLabel(user.role)}
                         </span>
                       </td>
-                      <td className="text-sm text-muted">{postName(user.post_id)}</td>
                       <td className="text-sm text-muted">{user.preferred_language?.toUpperCase()}</td>
                       <td>
                         <span style={{

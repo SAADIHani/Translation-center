@@ -18,6 +18,7 @@ import CaissePage from './pages/CaissePage';
 import ParametersPage from './pages/ParametersPage';
 import ClientsPage from './pages/ClientsPage';
 import ToastContainer from './components/ToastContainer';
+import { applyStoredTheme } from './utils/theme';
 import {
   canAccessCaisse,
   canAccessReports,
@@ -26,6 +27,8 @@ import {
   canManageClients,
   canUseValidationQueue,
 } from './utils/permissions';
+
+applyStoredTheme();
 
 function PrivateRoute({ children, roles }) {
   const { user, loading } = useAuth();

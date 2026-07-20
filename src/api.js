@@ -76,7 +76,15 @@ export const api = {
   getActivationStatus: () => request('GET', '/activation-info'),
 
   // Auth
-  login: (email, password) => request('POST', '/auth/login', { email, password }),
+  getLoginUsers: () => request('GET', '/auth/login-users'),
+  login: (credentials, password) =>
+    request(
+      'POST',
+      '/auth/login',
+      typeof credentials === 'object'
+        ? credentials
+        : { email: credentials, password }
+    ),
   logout: () => request('POST', '/auth/logout'),
   me: () => request('GET', '/auth/me'),
   changePassword: (currentPassword, newPassword) =>
@@ -104,10 +112,6 @@ export const api = {
   createDocumentType: (data) => request('POST', '/document-types', data),
   updateDocumentType: (id, data) => request('PUT', `/document-types/${id}`, data),
   deleteDocumentType: (id) => request('DELETE', `/document-types/${id}`),
-
-  // Posts
-  getPosts: () => request('GET', '/posts'),
-  createPost: (data) => request('POST', '/posts', data),
 
   // Tasks
   getTasks: (params = {}) => {

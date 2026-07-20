@@ -9,12 +9,18 @@ const MAX_ATTEMPTS = 5;
 const WINDOW_MS = 10 * 60 * 1000;
 const BLOCK_MS = 15 * 60 * 1000;
 
-function getClientKey(req, email = '') {
-  return `${req.ip || 'unknown'}:${String(email).toLowerCase()}`;
+function getClientKey(req, identity = '') {
+  return `${req.ip || 'unknown'}:${String(identity).toLowerCase()}`;
 }
 
-function checkRateLimit(req, email) {
-  const key = getClientKey(req, email);
+function getLoginIdentity({ email, userId }) {
+  if (email) return `email:${String(email).toLowerCase()}`;
+  if (userId !== undefined && userId !== null && String(userId).trim()) return `user:${String(userId).trim()}`;
+  return '';
+}
+
+function checkRateLimit(req, identity) {
+  const key = getClientKey(req, identity);
   const now = Date.now();
   const state = loginAttempts.get(key);
   if (!state) return null;
@@ -26,8 +32,8 @@ function checkRateLimit(req, email) {
   return null;
 }
 
-function recordFailedAttempt(req, email) {
-  const key = getClientKey(req, email);
+function recordFailedAttempt(req, identity) {
+  const key = getClientKey(req, identity);
   const now = Date.now();
   const state = loginAttempts.get(key) || { count: 0, firstAttemptAt: now, blockedUntil: null };
   if (now - state.firstAttemptAt > WINDOW_MS) {
@@ -40,22 +46,44 @@ function recordFailedAttempt(req, email) {
   loginAttempts.set(key, state);
 }
 
-function clearAttempts(req, email) {
-  loginAttempts.delete(getClientKey(req, email));
+function clearAttempts(req, identity) {
+  loginAttempts.delete(getClientKey(req, identity));
 }
+
+// GET /api/auth/login-users
+router.get('/login-users', (req, res) => {
+  try {
+    const db = getDb();
+    const users = db.prepare(`
+      SELECT u.id, u.name, u.role
+      FROM users u
+      WHERE u.is_active = 1
+      ORDER BY LOWER(u.name) ASC, u.id ASC
+    `).all();
+    res.json(users);
+  } catch (err) {
+    console.error('[auth] login-users crashed:', err);
+    res.status(500).json({ error: 'Could not load login users' });
+  }
+});
 
 // POST /api/auth/login
 router.post('/login', (req, res) => {
   try {
-    const { email, password } = req.body || {};
-    if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
-    const retryAfter = checkRateLimit(req, email);
+    const { email, password, userId } = req.body || {};
+    const identity = getLoginIdentity({ email, userId });
+    if (!identity || !password) {
+      return res.status(400).json({ error: 'User selection and password required' });
+    }
+    const retryAfter = checkRateLimit(req, identity);
     if (retryAfter) return res.status(429).json({ error: `Too many login attempts. Try again in ${retryAfter}s` });
 
     const db = getDb();
-    const user = db.prepare('SELECT * FROM users WHERE email=? AND is_active=1').get(String(email).toLowerCase());
+    const user = email
+      ? db.prepare('SELECT * FROM users WHERE email=? AND is_active=1').get(String(email).toLowerCase())
+      : db.prepare('SELECT * FROM users WHERE id=? AND is_active=1').get(Number(userId));
     if (!user) {
-      recordFailedAttempt(req, email);
+      recordFailedAttempt(req, identity);
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
@@ -67,7 +95,7 @@ router.post('/login', (req, res) => {
       return res.status(500).json({ error: 'Auth backend error' });
     }
     if (!valid) {
-      recordFailedAttempt(req, email);
+      recordFailedAttempt(req, identity);
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
@@ -76,7 +104,7 @@ router.post('/login', (req, res) => {
     const expiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
     db.prepare('INSERT INTO sessions (user_id, token_hash, expires_at, last_seen_at, created_at) VALUES (?,?,?,?,?)')
       .run(user.id, hashToken(token), expiresAt, now, now);
-    clearAttempts(req, email);
+    clearAttempts(req, identity);
 
     const { password_hash, ...safeUser } = user;
     res.json({ token, user: safeUser });
@@ -104,7 +132,7 @@ router.get('/me', (req, res) => {
     db.prepare('DELETE FROM sessions WHERE token_hash=?').run(hashToken(token));
     return res.status(401).json({ error: 'Session expired' });
   }
-  const user = db.prepare('SELECT id,name,email,role,post_id,preferred_language,theme_preference,is_active,created_at FROM users WHERE id=?').get(session.user_id);
+  const user = db.prepare('SELECT id,name,email,role,preferred_language,theme_preference,is_active,created_at FROM users WHERE id=?').get(session.user_id);
   res.json(user);
 });
 

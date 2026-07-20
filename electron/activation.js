@@ -10,6 +10,8 @@ const SHADOW_FILE = '.tcact';
 const SALT = 'you will never walk alone city';
 const TRIAL_DURATION_DAYS = 30;
 const CLOCK_TOLERANCE_MS = 60 * 60 * 1000; // 1 hour clock skew tolerance
+const DAY_MS = 24 * 60 * 60 * 1000;
+const ACTIVATION_TEST_MODES = new Set(['expired', 'active', 'clock-rolled-back']);
 
 // Ed25519 public key. The matching PRIVATE key never ships with the app.
 // Windows Server-app installs store activation state in ProgramData so the
@@ -25,7 +27,56 @@ function execSafe(cmd) {
 
 function getTrialExpirationDate(firstUseAt) {
   const startedAt = Number(firstUseAt) || Date.now();
-  return startedAt + TRIAL_DURATION_DAYS * 24 * 60 * 60 * 1000;
+  return startedAt + TRIAL_DURATION_DAYS * DAY_MS;
+}
+
+function getActivationTestMode() {
+  const mode = String(process.env.TRANSLATION_CENTER_ACTIVATION_TEST_MODE || '').trim().toLowerCase();
+  return ACTIVATION_TEST_MODES.has(mode) ? mode : '';
+}
+
+function applyActivationTestMode(info) {
+  const mode = getActivationTestMode();
+  if (!mode) return info;
+
+  const now = Date.now();
+
+  if (mode === 'expired') {
+    return {
+      ...info,
+      activationKey: '',
+      isActivated: false,
+      firstUseAt: now - (TRIAL_DURATION_DAYS + 1) * DAY_MS,
+      trialExpirationDate: now - DAY_MS,
+      isTrialActive: false,
+      remainingTrialDays: 0,
+      clockRolledBack: false,
+    };
+  }
+
+  if (mode === 'active') {
+    return {
+      ...info,
+      activationKey: '',
+      isActivated: false,
+      firstUseAt: now - 3 * DAY_MS,
+      trialExpirationDate: getTrialExpirationDate(now - 3 * DAY_MS),
+      isTrialActive: true,
+      remainingTrialDays: TRIAL_DURATION_DAYS - 3,
+      clockRolledBack: false,
+    };
+  }
+
+  return {
+    ...info,
+    activationKey: '',
+    isActivated: false,
+    firstUseAt: now - 3 * DAY_MS,
+    trialExpirationDate: getTrialExpirationDate(now - 3 * DAY_MS),
+    isTrialActive: false,
+    remainingTrialDays: 0,
+    clockRolledBack: true,
+  };
 }
 
 class ConfigEncryptionService {
@@ -252,12 +303,12 @@ class ActivationManager {
 
     const remainingTrialDays = Math.max(
       0,
-      Math.ceil((config.trialExpirationDate - Date.now()) / (24 * 60 * 60 * 1000))
+      Math.ceil((config.trialExpirationDate - Date.now()) / DAY_MS)
     );
 
     const isTrialActive = !isActivated && !clockRolledBack && remainingTrialDays > 0;
 
-    return {
+    return applyActivationTestMode({
       machineId: config.machineId,
       isActivated,
       activationKey: isActivated ? config.activationKey : '',
@@ -267,7 +318,7 @@ class ActivationManager {
       isTrialActive,
       remainingTrialDays: clockRolledBack ? 0 : remainingTrialDays,
       clockRolledBack,
-    };
+    });
   }
 
   static setActivationKey(activationKey) {

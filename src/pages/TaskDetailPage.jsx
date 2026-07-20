@@ -57,6 +57,8 @@ export default function TaskDetailPage() {
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [showCompleteModal, setShowCompleteModal] = useState(false);
+  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [showAssignModal, setShowAssignModal] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
   const [deliveryCompanies, setDeliveryCompanies] = useState([]);
@@ -82,9 +84,9 @@ export default function TaskDetailPage() {
 
   useEffect(() => {
     fetchTask();
-    // Load translators for assignment
+    // Load active workers who can take translation tasks
     api.getUsers().then(users => {
-      setTranslators(users.filter(u => u.role === 'translator' && u.is_active));
+      setTranslators(users.filter(u => ['translator', 'admin'].includes(u.role) && u.is_active));
     }).catch(() => {});
     api.getDeliveryCompanies().then(setDeliveryCompanies).catch(() => {});
     api.getDocumentTypes().then(setDocumentCatalog).catch(() => {});
@@ -107,35 +109,52 @@ export default function TaskDetailPage() {
     });
   }, [task]);
 
+  useEffect(() => {
+    setSelectedTranslator(task?.assigned_to ? String(task.assigned_to) : '');
+  }, [task?.assigned_to]);
+
   async function doAction(fn, successMsg) {
     setActionLoading(true);
     try {
       await fn();
       addToast(successMsg, 'success');
       fetchTask();
+      return true;
     } catch (err) {
       addToast(err.message, 'error');
+      return false;
     } finally {
       setActionLoading(false);
     }
   }
 
-  function handleConfirmPayment() {
+  async function handleConfirmPayment() {
     const amount = parseFloat(confirmAmount) || task.advance_amount;
-    doAction(() => api.confirmPayment(id, amount, paymentNote), t('tasks.paymentConfirmed'));
+    const ok = await doAction(() => api.confirmPayment(id, amount, paymentNote), t('tasks.paymentConfirmed'));
+    if (ok) {
+      setShowPaymentModal(false);
+      setConfirmAmount('');
+      setPaymentNote('');
+    }
   }
 
-  function handleAddPayment() {
+  async function handleAddPayment() {
     const amount = parseFloat(extraPaymentAmount);
     if (!amount || amount <= 0) { addToast(t('tasks.validPaymentRequired'), 'error'); return; }
-    doAction(() => api.addTaskPayment(id, amount, extraPaymentNote), t('tasks.additionalPaymentAdded'));
-    setExtraPaymentAmount('');
-    setExtraPaymentNote('');
+    const ok = await doAction(() => api.addTaskPayment(id, amount, extraPaymentNote), t('tasks.additionalPaymentAdded'));
+    if (ok) {
+      setShowPaymentModal(false);
+      setExtraPaymentAmount('');
+      setExtraPaymentNote('');
+    }
   }
 
-  function handleAssign() {
+  async function handleAssign() {
     if (!selectedTranslator) { addToast(t('tasks.selectTranslator'), 'error'); return; }
-    doAction(() => api.assignTask(id, selectedTranslator), t('tasks.taskAssigned'));
+    const ok = await doAction(() => api.assignTask(id, selectedTranslator), t('tasks.taskAssigned'));
+    if (ok) {
+      setShowAssignModal(false);
+    }
   }
 
   function handleStart() {
@@ -158,7 +177,7 @@ export default function TaskDetailPage() {
     doAction(() => api.approveTask(id), t('tasks.taskApproved'));
   }
 
-  function handleComplete() {
+  async function handleComplete() {
     if (completionForm.recipient_type === 'client' && !completionForm.recipient_name.trim()) {
       addToast(t('tasks.recipientNameRequired', 'Collector name is required'), 'error');
       return;
@@ -167,22 +186,26 @@ export default function TaskDetailPage() {
       addToast(t('tasks.deliveryCompanyRequired', 'Select a delivery company'), 'error');
       return;
     }
-    doAction(() => api.completeTask(id, completionForm), t('tasks.taskCompletedFinal'));
-    setShowCompleteModal(false);
+    const ok = await doAction(() => api.completeTask(id, completionForm), t('tasks.taskCompletedFinal'));
+    if (ok) setShowCompleteModal(false);
   }
 
-  function handleReturn() {
+  async function handleReturn() {
     if (!feedbackText.trim()) { addToast(t('tasks.feedbackRequired'), 'error'); return; }
-    doAction(() => api.returnTask(id, feedbackText), t('tasks.taskReturned'));
-    setShowFeedbackModal(false);
-    setFeedbackText('');
+    const ok = await doAction(() => api.returnTask(id, feedbackText), t('tasks.taskReturned'));
+    if (ok) {
+      setShowFeedbackModal(false);
+      setFeedbackText('');
+    }
   }
 
-  function handleCancel() {
+  async function handleCancel() {
     if (!cancelReason.trim()) { addToast(t('tasks.cancelReasonRequired'), 'error'); return; }
-    doAction(() => api.cancelTask(id, cancelReason), t('tasks.taskCancelled'));
-    setShowCancelModal(false);
-    setCancelReason('');
+    const ok = await doAction(() => api.cancelTask(id, cancelReason), t('tasks.taskCancelled'));
+    if (ok) {
+      setShowCancelModal(false);
+      setCancelReason('');
+    }
   }
 
   function openEditModal() {
@@ -231,7 +254,7 @@ export default function TaskDetailPage() {
     }));
   }
 
-  function handleSaveEdit() {
+  async function handleSaveEdit() {
     if (!editForm.client_name.trim() || !editForm.client_phone?.trim() || !editForm.client_email?.trim() || !editForm.deadline) {
       addToast(t('validation.required'), 'error');
       return;
@@ -247,11 +270,11 @@ export default function TaskDetailPage() {
       addToast(t('tasks.translationPairsInvalid', 'Every translation pair must use two different supported languages'), 'error');
       return;
     }
-    doAction(() => api.updateTask(id, {
+    const ok = await doAction(() => api.updateTask(id, {
       ...editForm,
       deadline: formatDeadlineForStorage(editForm.deadline),
     }), t('tasks.taskUpdated'));
-    setShowEditModal(false);
+    if (ok) setShowEditModal(false);
   }
 
   if (loading) return <div className="empty-state"><p>{t('common.loading')}</p></div>;
@@ -262,7 +285,11 @@ export default function TaskDetailPage() {
   const isReception  = user.role === 'reception';
   const isTranslator = user.role === 'translator';
   const isSenior     = user.role === 'senior';
+  const isReviewController = isSenior || isAdmin;
   const isAdminOrReception = isAdmin || isReception;
+  const isAssignedWorker = (isTranslator || isAdmin) && Number(task.assigned_to) === Number(user.id);
+  const canAdminTakeOverWork = isAdmin;
+  const canAdminSubmitDirectly = isAdmin && ['assigned', 'in_progress', 'returned'].includes(task.status);
   const isFullyPaid = (task.remaining_amount || 0) <= 0;
 
   // History entries visible per role
@@ -286,7 +313,22 @@ export default function TaskDetailPage() {
   })();
 
   const originalFiles = task.files?.filter(f => f.file_type === 'original') || [];
-  const translatedFile = task.files?.find(f => f.file_type === 'translated');
+  const canOpenEditor = originalFiles.length > 0 && (
+    isAdminOrReception ||
+    ((isTranslator || isSenior) && ['assigned', 'in_progress', 'validating'].includes(task.status))
+  );
+  const canManagePayments = isAdminOrReception
+    && !['completed', 'cancelled'].includes(task.status)
+    && (task.status === 'received' || Boolean(task.advance_confirmed));
+  const canAssignWorker = isAdminOrReception
+    && ['advance_paid', 'assigned', 'in_progress', 'returned'].includes(task.status);
+  const canCancelTask = isAdminOrReception && !['completed', 'cancelled'].includes(task.status);
+  const quickFacts = [
+    { label: t('tasks.assignedTo'), value: task.assigned_to_name || t('tasks.unassigned') },
+    { label: t('tasks.remaining'), value: `${(task.remaining_amount || 0).toLocaleString()} ${currency}` },
+    { label: t('tasks.filesCount'), value: String(task.files?.length || 0) },
+    { label: t('tasks.updated'), value: new Date(task.updated_at).toLocaleDateString() },
+  ];
 
   function updateOriginalDocumentEntry(index, patch) {
     setOriginalDocumentEntries((current) => current.map((entry, entryIndex) => (
@@ -465,22 +507,6 @@ export default function TaskDetailPage() {
                   </div>
                 </div>
               )}
-
-              {/* Open Editor button */}
-              {/* Admin/Reception: always shown when original file exists (any status) */}
-              {/* Translator/Senior: only shown on working statuses */}
-              {originalFiles.length > 0 && (
-                (isAdminOrReception) ||
-                ((isTranslator || isSenior) && ['assigned', 'in_progress', 'validating'].includes(task.status))
-              ) && (
-                <button
-                  className="btn btn-primary"
-                  style={{ marginTop: 12 }}
-                  onClick={() => navigate(`/tasks/${id}/editor`)}
-                >
-                  {t('tasks.openEditor')}
-                </button>
-              )}
             </div>
 
             {/* Feedback */}
@@ -561,15 +587,171 @@ export default function TaskDetailPage() {
             </div>
           </div>
 
-          {/* RIGHT COLUMN — Actions */}
+          {/* RIGHT COLUMN — Workflow Hub */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            {isAdminOrReception && !['completed', 'cancelled'].includes(task.status) && (
-              <div className="card">
-                <div className="card-title">{t('nav.payments')}</div>
+            <div className="card task-workflow-hub">
+              <div className="task-workflow-hub-header">
+                <div className="card-title">{t('common.actions')}</div>
+                <div className="card-subtitle">
+                  {t('tasks.workflowHubSubtitle', 'Keep the next step in one place so the workflow feels easy to follow.')}
+                </div>
+              </div>
 
-                {task.status === 'received' && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <label className="form-label">{t('tasks.initialPayment', 'Initial Payment')}</label>
+              <div className="task-workflow-facts">
+                {quickFacts.map((fact) => (
+                  <div key={fact.label} className="task-workflow-fact">
+                    <span className="task-workflow-fact-label">{fact.label}</span>
+                    <strong className={`task-workflow-fact-value${fact.label === t('tasks.remaining') ? ' is-balance' : ''}`}>
+                      {fact.value}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+
+              <div className="task-workflow-stack">
+                {canOpenEditor && (
+                  <button
+                    className="btn btn-primary btn-submit-review"
+                    onClick={() => navigate(`/tasks/${id}/editor`)}
+                    disabled={actionLoading}
+                  >
+                    {t('tasks.openEditor')}
+                  </button>
+                )}
+
+                {isAdminOrReception && (
+                  <button className="btn btn-ghost" onClick={openEditModal} disabled={actionLoading}>
+                    {t('tasks.editTask')}
+                  </button>
+                )}
+
+                {canManagePayments && (
+                  <button className="btn btn-ghost" onClick={() => setShowPaymentModal(true)} disabled={actionLoading}>
+                    {task.status === 'received' ? t('tasks.confirmPayment') : t('tasks.addPayment')}
+                  </button>
+                )}
+
+                {canAssignWorker && (
+                  <button className="btn btn-ghost" onClick={() => setShowAssignModal(true)} disabled={actionLoading}>
+                    {task.assigned_to ? t('tasks.assignTranslator', 'Change Assigned Worker') : t('tasks.assign')}
+                  </button>
+                )}
+
+                {(isAssignedWorker || canAdminTakeOverWork) && task.status === 'assigned' && (
+                  <div className="task-workflow-inline-actions">
+                    <button className="btn btn-primary" onClick={handleStart} disabled={actionLoading}>
+                      {t('tasks.startTask')}
+                    </button>
+                    {canAdminSubmitDirectly && (
+                      <button className="btn btn-secondary btn-submit-review" onClick={handleSubmit} disabled={actionLoading}>
+                        {t('tasks.submitForReview')}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {(isAssignedWorker || canAdminTakeOverWork) && task.status === 'in_progress' && (
+                  <button className="btn btn-primary btn-submit-review" onClick={handleSubmit} disabled={actionLoading}>
+                    {t('tasks.submitForReview')}
+                  </button>
+                )}
+
+                {(isAssignedWorker || canAdminTakeOverWork) && task.status === 'returned' && (
+                  <div className="task-workflow-inline-actions">
+                    <button className="btn btn-primary" onClick={handleRework} disabled={actionLoading}>
+                      {t('tasks.rework')}
+                    </button>
+                    {canAdminSubmitDirectly && (
+                      <button className="btn btn-secondary btn-submit-review" onClick={handleSubmit} disabled={actionLoading}>
+                        {t('tasks.submitForReview')}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {isReviewController && task.status === 'in_review' && !task.validated_by && (
+                  <button className="btn btn-primary" onClick={handleClaim} disabled={actionLoading}>
+                    {t('tasks.claimTask')}
+                  </button>
+                )}
+
+                {isReviewController && task.status === 'validating' && (isAdmin || task.validated_by === user.id) && (
+                  <div className="task-workflow-inline-actions">
+                    <button
+                      className="btn btn-success"
+                      onClick={handleApprove}
+                      disabled={actionLoading}
+                      style={{ background: 'var(--green)', color: '#fff', border: 'none' }}
+                    >
+                      {t('tasks.approve')}
+                    </button>
+                    <button
+                      className="btn btn-danger"
+                      onClick={() => setShowFeedbackModal(true)}
+                      disabled={actionLoading}
+                      style={{ background: 'var(--red)', color: '#fff', border: 'none' }}
+                    >
+                      {t('tasks.returnTask')}
+                    </button>
+                  </div>
+                )}
+
+                {isAdminOrReception && task.status === 'validated' && (
+                  <button className="btn btn-success" onClick={() => setShowCompleteModal(true)} disabled={actionLoading}>
+                    {t('tasks.completeTask')}
+                  </button>
+                )}
+
+                {task.status === 'completed' && (
+                  <p className="task-workflow-done">✓ {t('tasks.completed')}</p>
+                )}
+
+                {!isAdminOrReception && !isTranslator && !isReviewController && (
+                  <p style={{ color: 'var(--text-3)', fontSize: 13 }}>{t('tasks.noActions')}</p>
+                )}
+              </div>
+
+              {canCancelTask && (
+                <div className="task-workflow-danger">
+                  <button
+                    className="btn task-workflow-cancel-btn"
+                    onClick={() => setShowCancelModal(true)}
+                    disabled={actionLoading}
+                  >
+                    {t('tasks.cancelTask')}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Payment Modal */}
+      {showPaymentModal && (
+        <div className="modal-overlay" onClick={() => setShowPaymentModal(false)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 560 }}>
+            <div className="modal-header">
+              <h3>{t('nav.payments')}</h3>
+              <button className="modal-close" onClick={() => setShowPaymentModal(false)}>✕</button>
+            </div>
+            <div className="modal-body" style={{ display: 'grid', gap: 18 }}>
+              <div className="task-modal-summary">
+                <div className="task-modal-summary-item">
+                  <span>{t('tasks.paidTotal')}</span>
+                  <strong style={{ color: 'var(--green)' }}>{(task.credited_paid || task.payments_total || 0).toLocaleString()} {currency}</strong>
+                </div>
+                <div className="task-modal-summary-item">
+                  <span>{t('tasks.remaining')}</span>
+                  <strong style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)' }}>
+                    {(task.remaining_amount || 0).toLocaleString()} {currency}
+                  </strong>
+                </div>
+              </div>
+
+              {task.status === 'received' && (
+                <div className="task-modal-panel">
+                  <label className="form-label">{t('tasks.initialPayment', 'Initial Payment')}</label>
                   <input
                     className="input"
                     type="number"
@@ -583,18 +765,15 @@ export default function TaskDetailPage() {
                     value={paymentNote}
                     onChange={e => setPaymentNote(e.target.value)}
                   />
-                    <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                      {t('tasks.remaining')}: <span style={{ color: 'var(--yellow)', fontWeight: 700 }}>{(task.remaining_amount || 0).toLocaleString()} {currency}</span>
-                    </div>
-                    <button className="btn btn-primary" onClick={handleConfirmPayment} disabled={actionLoading}>
-                      {t('tasks.confirmPayment')}
-                    </button>
-                  </div>
-                )}
+                  <button className="btn btn-primary" onClick={handleConfirmPayment} disabled={actionLoading}>
+                    {t('tasks.confirmPayment')}
+                  </button>
+                </div>
+              )}
 
-                {Boolean(task.advance_confirmed) && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: task.status === 'received' ? 12 : 0, paddingTop: task.status === 'received' ? 12 : 0, borderTop: task.status === 'received' ? '1px solid var(--border)' : 'none' }}>
-                    <label className="form-label">{t('tasks.additionalPayment')}</label>
+              {Boolean(task.advance_confirmed) && (
+                <div className="task-modal-panel">
+                  <label className="form-label">{t('tasks.additionalPayment')}</label>
                   <input
                     className="input"
                     type="number"
@@ -610,155 +789,68 @@ export default function TaskDetailPage() {
                     onChange={e => setExtraPaymentNote(e.target.value)}
                     disabled={isFullyPaid}
                   />
-                    <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                      {t('tasks.paidTotal')}: <span style={{ color: 'var(--green)', fontWeight: 700 }}>{(task.credited_paid || task.payments_total || 0).toLocaleString()} {currency}</span>
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                      {t('tasks.remaining')}: <span style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)', fontWeight: 700 }}>{(task.remaining_amount || 0).toLocaleString()} {currency}</span>
-                    </div>
-                    <button className="btn btn-secondary" onClick={handleAddPayment} disabled={actionLoading || isFullyPaid}>
-                      {t('tasks.addPayment')}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {isAdminOrReception && task.status === 'advance_paid' && (
-              <div className="card">
-                <div className="card-title">{t('tasks.assignTranslator')}</div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <label className="form-label">{t('tasks.assignTo')}</label>
-                  <select
-                    className="input"
-                    value={selectedTranslator}
-                    onChange={e => setSelectedTranslator(e.target.value)}
-                  >
-                    <option value="">{t('tasks.selectTranslator')}</option>
-                    {translators.map(tr => (
-                      <option key={tr.id} value={tr.id}>{tr.name} ({tr.post_name || '-'})</option>
-                    ))}
-                  </select>
-                  <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                    {t('tasks.remaining')}: <span style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)', fontWeight: 700 }}>{(task.remaining_amount || 0).toLocaleString()} {currency}</span>
-                  </div>
-                  <button className="btn btn-primary" onClick={handleAssign} disabled={actionLoading} style={{ justifyContent: 'center' }}>
-                    {t('tasks.assign')}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className="card">
-              <div className="card-title">{t('common.actions')}</div>
-
-              {isAdminOrReception && (
-                <button className="btn btn-ghost" onClick={openEditModal} disabled={actionLoading} style={{ marginBottom: 10, width: '100%', justifyContent: 'center' }}>
-                  {t('tasks.editTask')}
-                </button>
-              )}
-
-              {isTranslator && task.status === 'assigned' && task.assigned_to === user.id && (
-                <button className="btn btn-primary" onClick={handleStart} disabled={actionLoading}>
-                  {t('tasks.startTask')}
-                </button>
-              )}
-
-              {isTranslator && task.status === 'in_progress' && task.assigned_to === user.id && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <button className="btn btn-ghost" onClick={() => navigate(`/tasks/${id}/editor`)} disabled={actionLoading}>
-                    {t('tasks.openEditor')}
-                  </button>
-                  <button className="btn btn-primary" onClick={handleSubmit} disabled={actionLoading}>
-                    {t('tasks.submitForReview')}
-                  </button>
-                </div>
-              )}
-
-              {isTranslator && task.status === 'returned' && task.assigned_to === user.id && (
-                <button className="btn btn-primary" onClick={handleRework} disabled={actionLoading}>
-                  {t('tasks.rework')}
-                </button>
-              )}
-
-              {isSenior && task.status === 'in_review' && !task.validated_by && (
-                <button className="btn btn-primary" onClick={handleClaim} disabled={actionLoading}>
-                  {t('tasks.claimTask')}
-                </button>
-              )}
-
-              {isSenior && task.status === 'validating' && task.validated_by === user.id && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <button className="btn btn-primary" onClick={() => navigate(`/tasks/${id}/editor`)} disabled={actionLoading}>
-                    {t('tasks.openEditor')}
-                  </button>
-                  <button
-                    className="btn btn-success"
-                    onClick={handleApprove}
-                    disabled={actionLoading}
-                    style={{ background: 'var(--green)', color: '#fff', border: 'none' }}
-                  >
-                    {t('tasks.approve')}
-                  </button>
-                  <button
-                    className="btn btn-danger"
-                    onClick={() => setShowFeedbackModal(true)}
-                    disabled={actionLoading}
-                    style={{ background: 'var(--red)', color: '#fff', border: 'none' }}
-                  >
-                    {t('tasks.returnTask')}
-                  </button>
-                </div>
-              )}
-
-              {!isAdminOrReception && !isTranslator && !isSenior && (
-                <p style={{ color: 'var(--text-3)', fontSize: 13 }}>{t('tasks.noActions')}</p>
-              )}
-
-              {isAdminOrReception && task.status === 'validated' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <button className="btn btn-success" onClick={() => setShowCompleteModal(true)} disabled={actionLoading} style={{ width: '100%' }}>
-                    {t('tasks.completeTask')}
-                  </button>
-                  <div style={{ fontSize: 12, color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)' }}>
-                    {t('tasks.remaining')}: {(task.remaining_amount || 0).toLocaleString()} {currency}
-                  </div>
-                </div>
-              )}
-
-              {task.status === 'completed' && (
-                <p style={{ color: 'var(--green)', fontSize: 13, fontWeight: 600 }}>✓ {t('tasks.completed')}</p>
-              )}
-
-              {isAdminOrReception && !['completed', 'cancelled'].includes(task.status) && (
-                <div style={{ marginTop: 8, borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-                  <button
-                    className="btn"
-                    style={{ background: 'var(--red-soft)', color: 'var(--red)', border: '1px solid rgba(239,68,68,0.3)', width: '100%', justifyContent: 'center' }}
-                    onClick={() => setShowCancelModal(true)}
-                    disabled={actionLoading}
-                  >
-                    {t('tasks.cancelTask')}
+                  <button className="btn btn-secondary" onClick={handleAddPayment} disabled={actionLoading || isFullyPaid}>
+                    {t('tasks.addPayment')}
                   </button>
                 </div>
               )}
             </div>
-
-            {/* Quick info card */}
-            <div className="card">
-              <div className="card-title">{t('tasks.quickInfo')}</div>
-              <div style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 2 }}>
-                <div><span style={{ color: 'var(--text-3)' }}>{t('tasks.created')}: </span>{new Date(task.created_at).toLocaleDateString()}</div>
-                <div><span style={{ color: 'var(--text-3)' }}>{t('tasks.updated')}: </span>{new Date(task.updated_at).toLocaleDateString()}</div>
-                <div><span style={{ color: 'var(--text-3)' }}>{t('tasks.filesCount')}: </span>{task.files?.length || 0}</div>
-                <div><span style={{ color: 'var(--text-3)' }}>{t('tasks.historyEvents')}: </span>{visibleHistory.length}</div>
-              </div>
+            <div className="modal-footer">
+              <button className="btn btn-ghost" onClick={() => setShowPaymentModal(false)}>{t('common.cancel')}</button>
             </div>
           </div>
         </div>
-      </div>
+      )}
 
-      {/* Cancel Task Modal */}
+      {/* Assignment Modal */}
+      {showAssignModal && (
+        <div className="modal-overlay" onClick={() => setShowAssignModal(false)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 560 }}>
+            <div className="modal-header">
+              <h3>{t('tasks.assignTranslator')}</h3>
+              <button className="modal-close" onClick={() => setShowAssignModal(false)}>✕</button>
+            </div>
+            <div className="modal-body" style={{ display: 'grid', gap: 18 }}>
+              <div className="task-modal-summary">
+                <div className="task-modal-summary-item">
+                  <span>{t('tasks.assignedTo')}</span>
+                  <strong>{task.assigned_to_name || t('tasks.unassigned')}</strong>
+                </div>
+                <div className="task-modal-summary-item">
+                  <span>{t('tasks.remaining')}</span>
+                  <strong style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)' }}>
+                    {(task.remaining_amount || 0).toLocaleString()} {currency}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="task-modal-panel">
+                <label className="form-label">{t('tasks.assignTo')}</label>
+                <select
+                  className="input"
+                  value={selectedTranslator}
+                  onChange={e => setSelectedTranslator(e.target.value)}
+                >
+                  <option value="">{t('tasks.selectTranslator')}</option>
+                  {translators.map(tr => (
+                    <option key={tr.id} value={tr.id}>
+                      {tr.name}{tr.role === 'admin' ? ` (${t('roles.admin')})` : ''}
+                    </option>
+                  ))}
+                </select>
+                <button className="btn btn-primary" onClick={handleAssign} disabled={actionLoading}>
+                  {task.assigned_to ? t('tasks.assignTranslator', 'Change Assigned Worker') : t('tasks.assign')}
+                </button>
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-ghost" onClick={() => setShowAssignModal(false)}>{t('common.cancel')}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Task Modal */}
       {showEditModal && (
         <div className="modal-overlay" onClick={() => setShowEditModal(false)}>
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 640 }}>
