@@ -91,7 +91,7 @@ router.get('/backup', async (_req, res) => {
     await db.backup(tmpFile);
 
     res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Content-Disposition', `attachment; filename="my-translator-backup-${stamp}.db"`);
+    res.setHeader('Content-Disposition', `attachment; filename="tradexa-backup-${stamp}.db"`);
     const stream = fs.createReadStream(tmpFile);
     stream.pipe(res);
     stream.on('close', () => {

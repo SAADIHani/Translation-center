@@ -1,7 +1,7 @@
 {
   "name": "translation-center-app",
   "version": "1.0.0",
-  "description": "My Translator — local-network desktop application",
+  "description": "Tradexa — local-network desktop application",
   "main": "electron/main.js",
   "scripts": {
     "dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && nodemon --watch electron --ext js --exec electron .\"",
@@ -21,7 +21,7 @@
     "postinstall": "electron-rebuild -f -w better-sqlite3"
   },
   "keywords": [],
-  "author": "My Translator",
+  "author": "Tradexa",
   "license": "ISC",
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -57,8 +57,8 @@
   },
   "build": {
     "appId": "com.translationcenter.desktop.v2",
-    "productName": "My Translator",
-    "executableName": "MyTranslator",
+    "productName": "Tradexa",
+    "executableName": "Tradexa",
     "asar": true,
     "asarUnpack": [
       "node_modules/better-sqlite3/**",
@@ -143,9 +143,9 @@
       "deleteAppDataOnUninstall": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "My Translator",
-      "uninstallDisplayName": "My Translator",
-      "artifactName": "MyTranslator-Setup-${version}.exe"
+      "shortcutName": "Tradexa",
+      "uninstallDisplayName": "Tradexa",
+      "artifactName": "Tradexa-Setup-${version}.exe"
     },
     "directories": {
       "output": "release",

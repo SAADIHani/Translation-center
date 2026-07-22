@@ -1,5 +1,5 @@
 {
-  "appName": "My Translator",
+  "appName": "Tradexa",
   "login": {
     "title": "تسجيل الدخول",
     "email": "البريد الإلكتروني",
@@ -197,7 +197,7 @@
   },
   "dashboard": {
     "title": "لوحة التحكم",
-    "heroKicker": "مركز الترجمة",
+    "heroKicker": "Tradexa",
     "heroTitle": "تابع كل مراحل المهام من خلال شاشة واحدة.",
     "heroText": "تابع الاستقبال والتوزيع والمراجعة والتحقق وضغط المهام المتأخرة عبر المركز كله من خلال رؤية تشغيلية أوضح.",
     "openWorkflow": "المهام المفتوحة",
@@ -492,8 +492,8 @@
     "deleteDeliveryCompanyConfirm": "حذف {{name}}؟"
   },
   "connectionGate": {
-    "title": "الاتصال بـ My Translator",
-    "subtitleUrl": "أدخل عنوان خادم My Translator الخاص بمكتبك.",
+    "title": "الاتصال بـ Tradexa",
+    "subtitleUrl": "أدخل عنوان خادم Tradexa الخاص بمكتبك.",
     "subtitleSecret": "أدخل سر التثبيت المطبوع على جهاز الخادم.",
     "serverUrl": "عنوان الخادم",
     "urlPlaceholder": "http://192.168.1.50:3001",

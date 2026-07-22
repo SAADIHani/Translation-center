@@ -164,7 +164,7 @@ export default function ParametersPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `my-translator-backup-${stamp}.db`;
+      a.download = `tradexa-backup-${stamp}.db`;
       document.body.appendChild(a);
       a.click();
       a.remove();

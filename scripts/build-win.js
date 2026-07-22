@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 const { spawnSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 
 const projectDir = path.resolve(__dirname, '..');
@@ -38,6 +39,42 @@ function runElectronRebuild(args) {
   run(npmCommand, ['exec', 'electron-rebuild', '--', ...args]);
 }
 
+function getBinarySignature(filePath) {
+  if (!fs.existsSync(filePath)) return '';
+  const buffer = fs.readFileSync(filePath);
+  return buffer.subarray(0, 4).toString('hex');
+}
+
+function assertHostNativeModule(binaryPath) {
+  const signature = getBinarySignature(binaryPath);
+
+  if (hostPlatform === 'win32') {
+    if (signature.slice(0, 4) !== '4d5a') {
+      throw new Error(`Expected a Windows native module at ${binaryPath}, got signature ${signature || 'missing'}`);
+    }
+    return;
+  }
+
+  if (hostPlatform === 'darwin') {
+    const validMachOSignatures = new Set([
+      'cffaedfe',
+      'feedfacf',
+      'cafebabe',
+      'bebafeca',
+      'cafebabf',
+      'bfbafeca',
+    ]);
+    if (!validMachOSignatures.has(signature)) {
+      throw new Error(`Expected a macOS native module at ${binaryPath}, got signature ${signature || 'missing'}`);
+    }
+    return;
+  }
+
+  if (hostPlatform === 'linux' && signature !== '7f454c46') {
+    throw new Error(`Expected a Linux native module at ${binaryPath}, got signature ${signature || 'missing'}`);
+  }
+}
+
 function installAppDeps(platform, arch) {
   console.log(`\n[build:win] Installing native app deps for ${platform}/${arch}...`);
   runElectronBuilder(['install-app-deps', '--platform', platform, '--arch', arch]);
@@ -57,7 +94,11 @@ function restoreHostDeps() {
   console.log(
     `\n[build:win] Restoring native app deps for ${hostPlatform}/${hostArch}...`
   );
+  installAppDeps(hostPlatform, hostArch);
   runElectronRebuild(['-f', '-w', 'better-sqlite3']);
+  assertHostNativeModule(
+    path.join(projectDir, 'node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.node')
+  );
 }
 
 let buildSucceeded = false;

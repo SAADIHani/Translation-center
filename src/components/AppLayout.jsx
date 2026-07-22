@@ -4,7 +4,17 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import ExpenseQuickAction from './ExpenseQuickAction';
-import brandLogo from '../../electron/assets/my-translator-icon.png';
+import brandLogo from '../assets/sidebar-brand-logo.png';
+import dashboardIcon from '../../assets/Icons Tradexa/Tableau de bord.png';
+import tasksIcon from '../../assets/Icons Tradexa/Tâches.png';
+import newTaskIcon from '../../assets/Icons Tradexa/Nouvelle tâche.png';
+import clientsIcon from '../../assets/Icons Tradexa/Clients.png';
+import validationQueueIcon from '../../assets/Icons Tradexa/File de validation.png';
+import usersIcon from '../../assets/Icons Tradexa/Utilisateurs.png';
+import caisseIcon from '../../assets/Icons Tradexa/Caisse & Finances.png';
+import reportsIcon from '../../assets/Icons Tradexa/Rapports.png';
+import settingsIcon from '../../assets/Icons Tradexa/Paramètres.png';
+import logoutIcon from '../../assets/Icons Tradexa/Déconnexion.png';
 import {
   canAccessCaisse,
   canAccessReports,
@@ -23,15 +33,15 @@ export default function AppLayout() {
   const initials = user?.name?.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2) || '?';
 
   const navItems = [
-    { to: '/', icon: '⊞', label: t('nav.dashboard'), end: true, roles: ['admin'] },
-    { to: '/tasks', icon: '📋', label: t('nav.tasks'), end: true, roles: ['admin','reception','translator','senior'] },
-    { to: '/tasks/new', icon: '➕', label: t('nav.newTask'), end: true, visible: canCreateTasks(user?.role) },
-    { to: '/clients', icon: '🧾', label: t('nav.clients', 'Clients'), end: true, visible: canManageClients(user?.role) },
-    { to: '/validation-queue', icon: '🔍', label: t('nav.validationQueue'), visible: canUseValidationQueue(user?.role) },
-    { to: '/users', icon: '👥', label: t('nav.users'), roles: ['admin'] },
-    { to: '/caisse', icon: '💰', label: t('nav.caisse'), visible: canAccessCaisse(user?.role) },
-    { to: '/reports', icon: '📊', label: t('nav.reports'), visible: canAccessReports(user?.role) },
-    { to: '/settings', icon: '⚙', label: t('nav.settings'), visible: canAccessSettings(user?.role) },
+    { to: '/', iconSrc: dashboardIcon, label: t('nav.dashboard'), end: true, roles: ['admin'] },
+    { to: '/tasks', iconSrc: tasksIcon, label: t('nav.tasks'), end: true, roles: ['admin', 'reception', 'translator', 'senior'] },
+    { to: '/tasks/new', iconSrc: newTaskIcon, label: t('nav.newTask'), end: true, visible: canCreateTasks(user?.role) },
+    { to: '/clients', iconSrc: clientsIcon, label: t('nav.clients', 'Clients'), end: true, visible: canManageClients(user?.role) },
+    { to: '/validation-queue', iconSrc: validationQueueIcon, label: t('nav.validationQueue'), visible: canUseValidationQueue(user?.role) },
+    { to: '/users', iconSrc: usersIcon, label: t('nav.users'), roles: ['admin'] },
+    { to: '/caisse', iconSrc: caisseIcon, label: t('nav.caisse'), visible: canAccessCaisse(user?.role) },
+    { to: '/reports', iconSrc: reportsIcon, label: t('nav.reports'), visible: canAccessReports(user?.role) },
+    { to: '/settings', iconSrc: settingsIcon, label: t('nav.settings'), visible: canAccessSettings(user?.role) },
   ];
 
   return (
@@ -39,13 +49,8 @@ export default function AppLayout() {
       <aside className="sidebar">
         <div className="sidebar-logo">
           <div className="sidebar-brand">
-            <div className="sidebar-brand-mark">
-              <img src={brandLogo} alt={`${t('appName')} logo`} />
-            </div>
-            <div className="sidebar-brand-copy">
-              <h1>{t('appName')}</h1>
-              <p>{t('common.operationsConsole')} - {t(`roles.${user?.role}`)}</p>
-            </div>
+            <img className="sidebar-brand-logo" src={brandLogo} alt={`${t('appName')} logo`} />
+            <p>{t('common.operationsConsole')} - {t(`roles.${user?.role}`)}</p>
           </div>
         </div>
 
@@ -60,7 +65,9 @@ export default function AppLayout() {
                 end={item.end}
                 className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
               >
-                <span className="nav-icon">{item.icon}</span>
+                <span className="nav-icon" aria-hidden="true">
+                  <img src={item.iconSrc} alt="" />
+                </span>
                 <span className="nav-label">{item.label}</span>
                 {item.to === '/' && overdueCount > 0 && (
                   <span className="nav-badge">{overdueCount}</span>
@@ -78,7 +85,9 @@ export default function AppLayout() {
             </div>
           </div>
           <button className="nav-item" style={{ marginTop: 4 }} onClick={async () => { await logout(); navigate('/login'); }}>
-            <span className="nav-icon">🚪</span>
+            <span className="nav-icon" aria-hidden="true">
+              <img src={logoutIcon} alt="" />
+            </span>
             <span>{t('nav.logout')}</span>
           </button>
         </div>

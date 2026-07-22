@@ -1,5 +1,5 @@
 ; ============================================================================
-; My Translator — custom NSIS installer logic
+; Tradexa — custom NSIS installer logic
 ;
 ; Adds a "Setup Mode" page where the user picks one of:
 ;   Frontend only  — desktop UI only, will connect to a Server PC over LAN
@@ -60,7 +60,7 @@ FunctionEnd
 ; ---------------------------------------------------------------------------
 Function ModePageCreate
   Call CheckAdmin
-  !insertmacro MUI_HEADER_TEXT "Setup Mode" "Choose how this PC will run My Translator."
+  !insertmacro MUI_HEADER_TEXT "Setup Mode" "Choose how this PC will run Tradexa."
 
   nsDialogs::Create 1018
   Pop $Dialog
@@ -71,10 +71,10 @@ Function ModePageCreate
   ${NSD_CreateLabel} 0 0 100% 36u "Pick a setup mode for this computer.$\r$\nYou can re-run the installer later to change this."
   Pop $0
 
-  ${NSD_CreateRadioButton} 8u 44u 95% 12u "Frontend only  —  Connect to an existing My Translator server app on the LAN."
+  ${NSD_CreateRadioButton} 8u 44u 95% 12u "Frontend only  —  Connect to an existing Tradexa server app on the LAN."
   Pop $ModeClientRB
 
-  ${NSD_CreateRadioButton} 8u 64u 95% 12u "Server app  —  Run My Translator normally on this PC with both frontend and backend."
+  ${NSD_CreateRadioButton} 8u 64u 95% 12u "Server app  —  Run Tradexa normally on this PC with both frontend and backend."
   Pop $ModeBothRB
 
   ${If} $IsAdminUser == "1"
@@ -111,7 +111,8 @@ FunctionEnd
 ; ---------------------------------------------------------------------------
 !macro customInit
   StrCpy $TcInstallMode "client"
-  DetailPrint "Closing running My Translator instances..."
+  DetailPrint "Closing running Tradexa instances..."
+  nsExec::ExecToLog 'taskkill /F /IM "Tradexa.exe"'
   nsExec::ExecToLog 'taskkill /F /IM "MyTranslator.exe"'
   nsExec::ExecToLog 'taskkill /F /IM "TranslationCenterDesktop.exe"'
   nsExec::ExecToLog 'taskkill /F /IM "TranslationCenter.exe"'
@@ -121,7 +122,8 @@ FunctionEnd
 
 ; ---------------------------------------------------------------------------
 !macro customInstall
-  DetailPrint "Ensuring no old My Translator process is running..."
+  DetailPrint "Ensuring no old Tradexa process is running..."
+  nsExec::ExecToLog 'taskkill /F /IM "Tradexa.exe"'
   nsExec::ExecToLog 'taskkill /F /IM "MyTranslator.exe"'
   nsExec::ExecToLog 'taskkill /F /IM "TranslationCenterDesktop.exe"'
   nsExec::ExecToLog 'taskkill /F /IM "TranslationCenter.exe"'
@@ -142,20 +144,21 @@ FunctionEnd
 
   ; If the user chose Server app mode, register the Windows Service.
   ${If} $TcInstallMode == "both"
-    DetailPrint "Installing My Translator Windows Service (server app mode)..."
+    DetailPrint "Installing Tradexa Windows Service (server app mode)..."
     ; Run install-service.js with the bundled Electron exe in node mode.
     ; node-windows resolves from resources/node_modules.
-    nsExec::ExecToLog 'cmd /c set ELECTRON_RUN_AS_NODE=1&& "$INSTDIR\MyTranslator.exe" "$INSTDIR\resources\service\install-service.js"'
+    nsExec::ExecToLog 'cmd /c set ELECTRON_RUN_AS_NODE=1&& "$INSTDIR\Tradexa.exe" "$INSTDIR\resources\service\install-service.js"'
     Pop $0
     ${If} $0 != 0
-      MessageBox MB_OK|MB_ICONEXCLAMATION "The My Translator Windows Service could not be installed (exit code $0).$\r$\n$\r$\nThe desktop application is installed, but the backend service is NOT running. Open an Administrator Command Prompt and run:$\r$\n$\r$\n  set ELECTRON_RUN_AS_NODE=1$\r$\n  $\"$INSTDIR\MyTranslator.exe$\" $\"$INSTDIR\resources\service\install-service.js$\"$\r$\n$\r$\nto retry, or check the installer log."
+      MessageBox MB_OK|MB_ICONEXCLAMATION "The Tradexa Windows Service could not be installed (exit code $0).$\r$\n$\r$\nThe desktop application is installed, but the backend service is NOT running. Open an Administrator Command Prompt and run:$\r$\n$\r$\n  set ELECTRON_RUN_AS_NODE=1$\r$\n  $\"$INSTDIR\Tradexa.exe$\" $\"$INSTDIR\resources\service\install-service.js$\"$\r$\n$\r$\nto retry, or check the installer log."
     ${EndIf}
   ${EndIf}
 !macroend
 
 ; ---------------------------------------------------------------------------
 !macro customUnInstall
-  DetailPrint "Closing My Translator before uninstall..."
+  DetailPrint "Closing Tradexa before uninstall..."
+  nsExec::ExecToLog 'taskkill /F /IM "Tradexa.exe"'
   nsExec::ExecToLog 'taskkill /F /IM "MyTranslator.exe"'
   nsExec::ExecToLog 'taskkill /F /IM "TranslationCenterDesktop.exe"'
   nsExec::ExecToLog 'taskkill /F /IM "TranslationCenter.exe"'
@@ -166,7 +169,7 @@ FunctionEnd
   ; original install mode here (the marker file may already be gone), so we
   ; just try and ignore failures.
   ${If} ${FileExists} "$INSTDIR\resources\service\uninstall-service.js"
-    DetailPrint "Removing My Translator Windows Service (if present)..."
-    nsExec::ExecToLog 'cmd /c set ELECTRON_RUN_AS_NODE=1&& "$INSTDIR\MyTranslator.exe" "$INSTDIR\resources\service\uninstall-service.js"'
+    DetailPrint "Removing Tradexa Windows Service (if present)..."
+    nsExec::ExecToLog 'cmd /c set ELECTRON_RUN_AS_NODE=1&& "$INSTDIR\Tradexa.exe" "$INSTDIR\resources\service\uninstall-service.js"'
   ${EndIf}
 !macroend

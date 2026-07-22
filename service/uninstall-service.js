@@ -1,5 +1,5 @@
 /*
- * Uninstall the My Translator Windows Service.
+ * Uninstall the Tradexa Windows Service.
  *
  * Run as Administrator:
  *   node service/uninstall-service.js
@@ -20,7 +20,7 @@ const { Service } = require('node-windows');
 
 const SERVICE_NAME = 'TranslationCenterService';
 const ENTRY_SCRIPT = path.resolve(__dirname, 'index.js');
-const FW_RULE_NAME = 'My Translator Service (TCP 3001)';
+const FW_RULE_NAME = 'Tradexa Service (TCP 3001)';
 
 function removeFirewallRule() {
   try {

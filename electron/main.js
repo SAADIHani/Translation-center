@@ -10,9 +10,9 @@ const { getInstallMode, hasStoredInstallMode, isServiceInstallMode, setInstallMo
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 const isWindows = process.platform === 'win32';
-const APP_DISPLAY_NAME = 'My Translator';
+const APP_DISPLAY_NAME = 'Tradexa';
 const APP_URL = 'http://127.0.0.1:3001';
-const APP_EXECUTABLE_NAME = 'MyTranslator';
+const APP_EXECUTABLE_NAME = 'Tradexa';
 const APP_ICON_PATH = path.join(__dirname, 'assets', 'my-translator-icon.png');
 const WINDOWS_SERVICE_NAME = 'TranslationCenterService';
 const EDITOR_FRIENDLY_EXTENSIONS = new Set(['.doc', '.docx', '.odt', '.rtf']);
@@ -650,7 +650,7 @@ function getInstallModeSelectionUrl() {
           status.textContent = 'Saving setup mode…';
           try {
             await window.electronAPI.setInstallMode(mode);
-            status.textContent = 'Starting My Translator…';
+            status.textContent = 'Starting Tradexa…';
           } catch (error) {
             status.textContent = error?.message || 'Could not save the setup mode.';
             buttons.forEach((button) => {

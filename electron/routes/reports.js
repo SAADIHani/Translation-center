@@ -147,11 +147,11 @@ router.get('/export', async (req, res) => {
     try {
       const ExcelJS = require('exceljs');
       const wb = new ExcelJS.Workbook();
-      wb.creator = 'My Translator';
+      wb.creator = 'Tradexa';
 
       // Overview sheet
       const overviewSheet = wb.addWorksheet('Overview');
-      overviewSheet.addRow(['My Translator Report']);
+      overviewSheet.addRow(['Tradexa Report']);
       overviewSheet.addRow([`Period: ${from || 'All'} to ${to || 'All'}`]);
       overviewSheet.addRow([]);
       overviewSheet.addRow(['Total Tasks', overview.total]);
@@ -192,7 +192,7 @@ router.get('/export', async (req, res) => {
       doc.pipe(res);
 
       // Title
-      doc.fontSize(18).font('Helvetica-Bold').text('My Translator Report', { align: 'center' });
+      doc.fontSize(18).font('Helvetica-Bold').text('Tradexa Report', { align: 'center' });
       doc.moveDown(0.3);
       doc.fontSize(11).font('Helvetica').text(`Period: ${from || 'All'} — ${to || 'All'}`, { align: 'center' });
       doc.moveDown(1);

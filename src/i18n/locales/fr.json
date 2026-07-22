@@ -1,5 +1,5 @@
 {
-  "appName": "My Translator",
+  "appName": "Tradexa",
   "login": {
     "title": "Connexion",
     "email": "Email",
@@ -197,7 +197,7 @@
   },
   "dashboard": {
     "title": "Tableau de bord",
-    "heroKicker": "Centre de traduction",
+    "heroKicker": "Tradexa",
     "heroTitle": "Suivez chaque etape des dossiers dans une seule vue.",
     "heroText": "Suivez la reception, l'attribution, la revision, la validation et la pression des retards avec une vision operationnelle plus claire.",
     "openWorkflow": "Flux en cours",
@@ -492,8 +492,8 @@
     "deleteDeliveryCompanyConfirm": "Supprimer {{name}} ?"
   },
   "connectionGate": {
-    "title": "Connexion à My Translator",
-    "subtitleUrl": "Saisissez l'adresse du serveur My Translator de votre bureau.",
+    "title": "Connexion à Tradexa",
+    "subtitleUrl": "Saisissez l'adresse du serveur Tradexa de votre bureau.",
     "subtitleSecret": "Saisissez le secret d'installation imprimé sur le PC serveur.",
     "serverUrl": "URL du serveur",
     "urlPlaceholder": "http://192.168.1.50:3001",

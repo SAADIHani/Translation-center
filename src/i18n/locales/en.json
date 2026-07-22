@@ -1,5 +1,5 @@
 {
-  "appName": "My Translator",
+  "appName": "Tradexa",
   "login": {
     "title": "Sign In",
     "email": "Email",
@@ -197,7 +197,7 @@
   },
   "dashboard": {
     "title": "Dashboard",
-    "heroKicker": "My Translator",
+    "heroKicker": "Tradexa",
     "heroTitle": "Monitor every task lane in one view.",
     "heroText": "Track reception, assignment, review, validation, and overdue pressure across the whole center with a clearer operational snapshot.",
     "openWorkflow": "Open Workflow",
@@ -492,8 +492,8 @@
     "deleteDeliveryCompanyConfirm": "Delete {{name}}?"
   },
   "connectionGate": {
-    "title": "Connect to My Translator",
-    "subtitleUrl": "Enter the address of your office's My Translator server.",
+    "title": "Connect to Tradexa",
+    "subtitleUrl": "Enter the address of your office's Tradexa server.",
     "subtitleSecret": "Enter the install secret printed on the server PC.",
     "serverUrl": "Server URL",
     "urlPlaceholder": "http://192.168.1.50:3001",
