@@ -71,6 +71,44 @@ function getTaskTranslationFileName(task, extension = '.docx') {
   return `${baseName}${normalizedExt}`;
 }
 
+function getClientWorkspaceDefaults(client) {
+  const safeClientName = sanitizeSegment(client?.full_name || client?.client_name || 'client');
+  const clientDir = path.join(STORAGE_DIR, safeClientName);
+  const storagePath = joinRelativeStoragePath('storage', safeClientName);
+  return {
+    safeClientName,
+    clientDir,
+    storagePath,
+  };
+}
+
+function getTaskOriginalsFolderDefaults(taskOrClient, taskId) {
+  const workspace = getClientWorkspaceDefaults(taskOrClient);
+  const numericTaskId = Number(taskId || taskOrClient?.id || 0);
+  const folderName = `task-${String(numericTaskId).padStart(4, '0')}`;
+  const filePath = joinRelativeStoragePath(workspace.storagePath, 'originals', folderName);
+  const absPath = getDataAbsolutePath(filePath);
+  return {
+    ...workspace,
+    folderName,
+    filePath,
+    absPath,
+  };
+}
+
+function getClientTranslationFileDefaults(taskOrClient, extension = '.docx') {
+  const workspace = getClientWorkspaceDefaults(taskOrClient);
+  const fileName = getTaskTranslationFileName(taskOrClient, extension);
+  const filePath = joinRelativeStoragePath(workspace.storagePath, fileName);
+  const absPath = getDataAbsolutePath(filePath);
+  return {
+    ...workspace,
+    fileName,
+    filePath,
+    absPath,
+  };
+}
+
 function normalizeLanguage(value) {
   const normalized = LANGUAGE_ALIASES[String(value || '').trim().toLowerCase()];
   return normalized || null;
@@ -286,12 +324,11 @@ async function writeWordFile(absPath, children = [new Paragraph('')]) {
 }
 
 function getClientMasterDocumentDefaults(client) {
-  const safeClientName = sanitizeSegment(client.full_name);
-  const clientDir = path.join(STORAGE_DIR, safeClientName);
-  const fileName = `${sanitizeFileName(client.full_name, 'client-history')}.docx`;
-  const filePath = joinRelativeStoragePath('storage', safeClientName, fileName);
+  const workspace = getClientWorkspaceDefaults(client);
+  const fileName = `${sanitizeFileName(client.full_name, 'client-history')} - history.docx`;
+  const filePath = joinRelativeStoragePath(workspace.storagePath, fileName);
   const absPath = getDataAbsolutePath(filePath);
-  return { clientDir, fileName, filePath, absPath };
+  return { clientDir: workspace.clientDir, fileName, filePath, absPath };
 }
 
 async function ensureClientMasterDocument(db, clientId) {
@@ -330,13 +367,11 @@ async function rebuildClientMasterDocument(db, clientId) {
     ORDER BY COALESCE(t.completed_at, t.updated_at, t.created_at) ASC, t.id ASC
   `).all(clientId));
 
-  const safeClientName = sanitizeSegment(client.full_name);
-  const clientDir = path.join(STORAGE_DIR, safeClientName);
-  fs.mkdirSync(clientDir, { recursive: true });
-
-  const fileName = `${sanitizeFileName(client.full_name, 'client-history')}.docx`;
-  const absPath = path.join(clientDir, fileName);
-  const relPath = joinRelativeStoragePath('storage', safeClientName, fileName);
+  const target = getClientMasterDocumentDefaults(client);
+  fs.mkdirSync(target.clientDir, { recursive: true });
+  const fileName = target.fileName;
+  const absPath = target.absPath;
+  const relPath = target.filePath;
 
   const children = [
     new Paragraph({
@@ -416,6 +451,9 @@ module.exports = {
   joinRelativeStoragePath,
   getDataAbsolutePath,
   getTaskTranslationFileName,
+  getClientWorkspaceDefaults,
+  getTaskOriginalsFolderDefaults,
+  getClientTranslationFileDefaults,
   sanitizeSegment,
   normalizeLanguage,
   normalizePhoneNumber,

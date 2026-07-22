@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, nativeImage } = require('electron');
 const path = require('path');
 const fs   = require('fs');
 require('./logger');
@@ -10,11 +10,15 @@ const { getInstallMode, hasStoredInstallMode, isServiceInstallMode, setInstallMo
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 const isWindows = process.platform === 'win32';
+const APP_DISPLAY_NAME = 'My Translator';
 const APP_URL = 'http://127.0.0.1:3001';
+const APP_EXECUTABLE_NAME = 'MyTranslator';
+const APP_ICON_PATH = path.join(__dirname, 'assets', 'my-translator-icon.png');
 const WINDOWS_SERVICE_NAME = 'TranslationCenterService';
 const EDITOR_FRIENDLY_EXTENSIONS = new Set(['.doc', '.docx', '.odt', '.rtf']);
 
 process.env.ELECTRON_RENDERER_MODE = isDev ? 'dev' : 'prod';
+app.setName(APP_DISPLAY_NAME);
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -23,6 +27,9 @@ if (!gotSingleInstanceLock) {
 
 let mainWindow;
 let serverInstance; // http.Server reference so we can close it on quit
+let tray = null;
+let isQuitting = false;
+let hasShownBackgroundBalloon = false;
 // Map of taskId → chokidar watcher (so we can stop old ones)
 const watchers = new Map();
 let installMode = 'client';
@@ -46,6 +53,73 @@ function getStartServer() {
     ({ startServer } = require('./server'));
   }
   return startServer;
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.setSkipTaskbar(false);
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+}
+
+function hideMainWindowToBackground() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (process.platform !== 'darwin') {
+    mainWindow.setSkipTaskbar(true);
+  }
+  mainWindow.hide();
+
+  if (!hasShownBackgroundBalloon && process.platform === 'win32' && tray?.displayBalloon) {
+    tray.displayBalloon({
+      title: `${APP_DISPLAY_NAME} is still running`,
+      content: 'Use the tray icon to reopen the app or quit it completely.',
+    });
+    hasShownBackgroundBalloon = true;
+  }
+}
+
+async function getTrayIcon() {
+  const bundledIcon = nativeImage.createFromPath(APP_ICON_PATH);
+  if (bundledIcon && !bundledIcon.isEmpty()) {
+    return bundledIcon;
+  }
+
+  try {
+    const icon = await app.getFileIcon(process.execPath, { size: 'normal' });
+    if (icon && !icon.isEmpty()) return icon;
+  } catch (error) {
+    logMain('tray:icon-fallback', { message: error?.message || String(error) }, 'warn');
+  }
+  return nativeImage.createEmpty();
+}
+
+async function ensureTray() {
+  if (tray) return tray;
+
+  const trayIcon = await getTrayIcon();
+  tray = new Tray(trayIcon);
+  tray.setToolTip(APP_DISPLAY_NAME);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    {
+      label: `Open ${APP_DISPLAY_NAME}`,
+      click: () => showMainWindow(),
+    },
+    {
+      type: 'separator',
+    },
+    {
+      label: 'Quit',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]));
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
+
+  return tray;
 }
 
 function refreshInstallModeState() {
@@ -107,9 +181,44 @@ function getClientFilesDir() {
   return path.join(baseDir, 'client-files');
 }
 
-function getClientTaskDir(taskId) {
+function sanitizeLocalWorkspaceName(workspaceName) {
+  return String(workspaceName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'client';
+}
+
+function getClientWorkspaceDir(workspaceName, taskId) {
+  if (workspaceName) {
+    return path.join(getClientFilesDir(), sanitizeLocalWorkspaceName(workspaceName));
+  }
   const safeTaskId = String(taskId || 'task').replace(/[^a-z0-9_-]/gi, '_');
   return path.join(getClientFilesDir(), `task-${safeTaskId}`);
+}
+
+function hydrateLegacyClientFile(folderPath, safeName) {
+  const rootDir = getClientFilesDir();
+  if (!fs.existsSync(rootDir)) return null;
+
+  const candidate = fs.readdirSync(rootDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith('task-'))
+    .map((entry) => {
+      const absPath = path.join(rootDir, entry.name, safeName);
+      if (!fs.existsSync(absPath)) return null;
+      const stats = fs.statSync(absPath);
+      return { absPath, mtimeMs: stats.mtimeMs };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)[0];
+
+  if (!candidate?.absPath) return null;
+
+  fs.mkdirSync(folderPath, { recursive: true });
+  const targetPath = path.join(folderPath, safeName);
+  fs.copyFileSync(candidate.absPath, targetPath);
+  return targetPath;
 }
 
 function isInsideClientFilesDir(absPath) {
@@ -265,7 +374,7 @@ async function openDocumentPath(absPath) {
 
     if (launchResult.attempted) {
       return {
-        error: `${err}. Translation Center also tried Word/LibreOffice/WPS/ONLYOFFICE automatically.`,
+        error: `${err}. ${APP_DISPLAY_NAME} also tried Word/LibreOffice/WPS/ONLYOFFICE automatically.`,
       };
     }
 
@@ -369,7 +478,7 @@ function getStartupScreenUrl(title, detail) {
     </head>
     <body>
       <main class="shell">
-        <div class="eyebrow">Translation Center</div>
+        <div class="eyebrow">${escapeHtml(APP_DISPLAY_NAME)}</div>
         <h1>${escapeHtml(title)}</h1>
         <p>${escapeHtml(detail)}</p>
         <div class="meter"></div>
@@ -511,18 +620,18 @@ function getInstallModeSelectionUrl() {
     </head>
     <body>
       <main class="shell">
-        <div class="eyebrow">Translation Center</div>
+        <div class="eyebrow">${escapeHtml(APP_DISPLAY_NAME)}</div>
         <h1>Choose How This Computer Should Run</h1>
-        <p>Select the setup mode once. Translation Center will remember it for future launches.</p>
+        <p>Select the setup mode once. ${escapeHtml(APP_DISPLAY_NAME)} will remember it for future launches.</p>
 
         <div class="grid">
           <button class="mode" data-mode="client">
             <span class="mode-title">Frontend Only</span>
-            <span class="mode-copy">Use this computer as a workstation that connects to another Translation Center server app on your local network.</span>
+            <span class="mode-copy">Use this computer as a workstation that connects to another ${escapeHtml(APP_DISPLAY_NAME)} server app on your local network.</span>
           </button>
           <button class="mode" data-mode="both">
             <span class="mode-title">Server App</span>
-            <span class="mode-copy">Run the full Translation Center app on this computer with both frontend and backend together.</span>
+            <span class="mode-copy">Run the full ${escapeHtml(APP_DISPLAY_NAME)} app on this computer with both frontend and backend together.</span>
           </button>
         </div>
 
@@ -541,7 +650,7 @@ function getInstallModeSelectionUrl() {
           status.textContent = 'Saving setup mode…';
           try {
             await window.electronAPI.setInstallMode(mode);
-            status.textContent = 'Starting Translation Center…';
+            status.textContent = 'Starting My Translator…';
           } catch (error) {
             status.textContent = error?.message || 'Could not save the setup mode.';
             buttons.forEach((button) => {
@@ -622,7 +731,7 @@ async function waitForServer(url, timeoutMs = 20000) {
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
 
-  throw new Error(`Timed out waiting for the Translation Center service at ${url}: ${lastError?.message || 'unknown error'}`);
+  throw new Error(`Timed out waiting for the ${APP_DISPLAY_NAME} service at ${url}: ${lastError?.message || 'unknown error'}`);
 }
 
 async function canBindToLocalPort(port, host = '127.0.0.1') {
@@ -657,7 +766,7 @@ async function startEmbeddedServiceFallback(error, { warn = true } = {}) {
   dialog.showMessageBox(mainWindow || undefined, {
     type: 'warning',
     title: 'Service Startup Warning',
-    message: 'The Windows service did not respond in time. Translation Center started the backend inside the desktop app for this session.',
+    message: `The Windows service did not respond in time. ${APP_DISPLAY_NAME} started the backend inside the desktop app for this session.`,
     detail: error?.message || String(error),
   }).catch(() => {});
 }
@@ -680,7 +789,7 @@ async function startEmbeddedServiceIfPortIsFree(error, title, detail) {
 
 async function ensureBothModeBackendReady() {
   showStartupScreen(
-    'Starting Translation Center',
+    `Starting ${APP_DISPLAY_NAME}`,
     'Checking the local Windows service. If it is not ready quickly, the desktop app will open with its built-in server.'
   );
 
@@ -704,7 +813,7 @@ async function ensureBothModeBackendReady() {
     const startedEmbedded = await startEmbeddedServiceIfPortIsFree(
       error,
       'Starting Local Server',
-      'The Windows service is taking too long. Translation Center is switching to its built-in server.'
+      `The Windows service is taking too long. ${APP_DISPLAY_NAME} is switching to its built-in server.`
     );
     if (startedEmbedded) return;
 
@@ -720,7 +829,7 @@ async function ensureBothModeBackendReady() {
       const startedLateFallback = await startEmbeddedServiceIfPortIsFree(
         finalError,
         'Starting Local Server',
-        'The Windows service is still unavailable. Translation Center is switching to its built-in server.'
+        `The Windows service is still unavailable. ${APP_DISPLAY_NAME} is switching to its built-in server.`
       );
       if (startedLateFallback) return;
       throw finalError;
@@ -740,7 +849,7 @@ async function ensureManagedBackendReady() {
   }
 
   showStartupScreen(
-    'Starting Translation Center',
+    `Starting ${APP_DISPLAY_NAME}`,
     'Connecting to the Windows service.'
   );
 
@@ -760,7 +869,7 @@ async function ensureManagedBackendReady() {
     if (installMode === 'both' && !isWindowsServiceHealthyState(latestServiceState)) {
       showStartupScreen(
         'Starting Local Server',
-        'The Windows service is not responding. Translation Center is switching to the built-in server for this session.'
+        `The Windows service is not responding. ${APP_DISPLAY_NAME} is switching to the built-in server for this session.`
       );
       await startEmbeddedServiceFallback(error);
       return;
@@ -771,10 +880,12 @@ async function ensureManagedBackendReady() {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
+    title: APP_DISPLAY_NAME,
     width: 1400,
     height: 900,
     minWidth: 1100,
     minHeight: 700,
+    icon: APP_ICON_PATH,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -786,7 +897,7 @@ function createWindow() {
     show: false,
   });
 
-  showStartupScreen('Starting Translation Center', 'Preparing the desktop app…');
+  showStartupScreen(`Starting ${APP_DISPLAY_NAME}`, 'Preparing the desktop app…');
 
   mainWindow.webContents.on('did-finish-load', () => {
     logMain('window:did-finish-load', {
@@ -817,7 +928,13 @@ function createWindow() {
     }, level >= 2 ? 'warn' : 'info');
   });
 
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.once('ready-to-show', () => showMainWindow());
+
+  mainWindow.on('close', (event) => {
+    if (isQuitting || awaitingInstallModeSelection) return;
+    event.preventDefault();
+    hideMainWindowToBackground();
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -847,7 +964,7 @@ async function loadAppWindow() {
     if (mainWindow.webContents.getURL() === APP_URL) return;
     await mainWindow.loadURL(APP_URL);
   }
-  if (!mainWindow.isVisible()) mainWindow.show();
+  showMainWindow();
 }
 
 async function loadPrimaryWindowForCurrentMode() {
@@ -855,7 +972,11 @@ async function loadPrimaryWindowForCurrentMode() {
 }
 
 app.whenReady().then(async () => {
+  if (app.dock?.setIcon && fs.existsSync(APP_ICON_PATH)) {
+    app.dock.setIcon(APP_ICON_PATH);
+  }
   createWindow();
+  await ensureTray();
   try {
     logMain('app:startup', {
       platform: process.platform,
@@ -888,7 +1009,10 @@ app.whenReady().then(async () => {
   }
 
   app.on('activate', async () => {
-    if (BrowserWindow.getAllWindows().length !== 0) return;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      showMainWindow();
+      return;
+    }
     createWindow();
     try {
       await loadPrimaryWindowForCurrentMode();
@@ -900,17 +1024,25 @@ app.whenReady().then(async () => {
 
 app.on('second-instance', () => {
   if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
+    showMainWindow();
   }
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (isQuitting && process.platform !== 'darwin') app.quit();
+});
+
+app.on('before-quit', () => {
+  isQuitting = true;
 });
 
 // Clean up everything before the process exits
 app.on('will-quit', (event) => {
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
+
   // Close all file watchers
   watchers.forEach(w => w.close());
   watchers.clear();
@@ -952,9 +1084,9 @@ ipcMain.handle('shell:openFolder', async (_event, absFolderPath) => {
 });
 
 // Save a server file as a local working copy on the client machine.
-ipcMain.handle('client-file:save', async (_event, { taskId, fileName, bytes } = {}) => {
+ipcMain.handle('client-file:save', async (_event, { taskId, workspaceName, fileName, bytes } = {}) => {
   try {
-    const folderPath = getClientTaskDir(taskId);
+    const folderPath = getClientWorkspaceDir(workspaceName, taskId);
     fs.mkdirSync(folderPath, { recursive: true });
     const safeName = sanitizeLocalFileName(fileName);
     const absPath = path.join(folderPath, safeName);
@@ -975,11 +1107,17 @@ ipcMain.handle('client-file:read', async (_event, absPath) => {
   }
 });
 
-ipcMain.handle('client-file:get', async (_event, { taskId, fileName } = {}) => {
+ipcMain.handle('client-file:get', async (_event, { taskId, workspaceName, fileName } = {}) => {
   try {
-    const folderPath = getClientTaskDir(taskId);
+    const folderPath = getClientWorkspaceDir(workspaceName, taskId);
     const safeName = sanitizeLocalFileName(fileName);
     const absPath = path.join(folderPath, safeName);
+    if (!fs.existsSync(absPath) && workspaceName) {
+      const restoredPath = hydrateLegacyClientFile(folderPath, safeName);
+      if (restoredPath && fs.existsSync(restoredPath)) {
+        return { ok: true, exists: true, absPath: restoredPath, folderPath, fileName: safeName };
+      }
+    }
     if (!fs.existsSync(absPath)) {
       return { ok: false, exists: false, absPath, folderPath, fileName: safeName };
     }
@@ -989,9 +1127,11 @@ ipcMain.handle('client-file:get', async (_event, { taskId, fileName } = {}) => {
   }
 });
 
-ipcMain.handle('client-file:openTaskFolder', async (_event, taskId) => {
+ipcMain.handle('client-file:openTaskFolder', async (_event, payload) => {
   try {
-    const folderPath = getClientTaskDir(taskId);
+    const taskId = typeof payload === 'object' ? payload?.taskId : payload;
+    const workspaceName = typeof payload === 'object' ? payload?.workspaceName : null;
+    const folderPath = getClientWorkspaceDir(workspaceName, taskId);
     fs.mkdirSync(folderPath, { recursive: true });
     const err = await shell.openPath(folderPath);
     return { ok: !err, error: err || null, folderPath };

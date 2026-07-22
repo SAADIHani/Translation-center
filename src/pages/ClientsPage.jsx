@@ -11,6 +11,21 @@ function isValidAlgerianPhone(value) {
   return /^(0)(5|6|7)\d{8}$/.test(String(value || '').replace(/\s+/g, ''));
 }
 
+function normalizeServerFilePath(filePath) {
+  return String(filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+}
+
+function getSharedTranslationTask(tasks = []) {
+  return tasks.find((task) => task.status === 'completed')
+    || tasks.find((task) => task.status !== 'cancelled')
+    || tasks[0]
+    || null;
+}
+
+function getTranslationWorkspaceName(task) {
+  return task?.client_name || task?.client_full_name || `client-${task?.client_id || task?.id || 'workspace'}`;
+}
+
 function ClientModal({ client, onClose, onSave }) {
   const { t } = useTranslation();
   const [form, setForm] = useState({
@@ -152,29 +167,49 @@ export default function ClientsPage() {
     }
   }
 
-  async function handleOpenTranslationFile(client) {
+  async function handleOpenTranslationFile(task) {
+    if (!task) {
+      addToast(t('clients.noHistory', 'No task history yet'), 'error');
+      return;
+    }
+
     try {
-      const response = await apiFetch(`/clients/${client.id}/master-document`);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const fileName = `${client.full_name || 'translation'}.docx`;
+      const prepared = await api.prepareTranslation(task.id);
+      const fileName = prepared.fileName || `${task.client_name || 'translation'}.docx`;
+      const workspaceName = getTranslationWorkspaceName(task);
 
       if (window.electronAPI) {
-        const bytes = await response.arrayBuffer();
-        const saved = await window.electronAPI.saveClientFile({
-          taskId: `client-${client.id}`,
+        const localCopy = await window.electronAPI.getClientFile({
+          taskId: task.id,
+          workspaceName,
           fileName,
-          bytes,
         });
-        if (!saved?.ok || !saved?.absPath) {
-          throw new Error(saved?.error || 'Could not save the translation file locally');
+        let absPath = localCopy?.ok && localCopy?.exists ? localCopy.absPath : '';
+
+        if (!absPath) {
+          const response = await apiFetch(`/files/${normalizeServerFilePath(prepared.filePath)}`);
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const bytes = await response.arrayBuffer();
+          const saved = await window.electronAPI.saveClientFile({
+            taskId: task.id,
+            workspaceName,
+            fileName,
+            bytes,
+          });
+          if (!saved?.ok || !saved?.absPath) {
+            throw new Error(saved?.error || 'Could not save the translation file locally');
+          }
+          absPath = saved.absPath;
         }
 
-        const result = await window.electronAPI.openInWord(saved.absPath);
+        const result = await window.electronAPI.openInWord(absPath);
         if (result?.error) throw new Error(result.error);
         addToast(t('clients.translationFileOpened', 'Translation file opened'), 'success');
         return;
       }
 
+      const response = await apiFetch(`/files/${normalizeServerFilePath(prepared.filePath)}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -198,6 +233,10 @@ export default function ClientsPage() {
       (client.email || '').toLowerCase().includes(query),
     );
   }, [clients, search]);
+  const sharedTranslationTask = useMemo(
+    () => getSharedTranslationTask(selectedClient?.tasks || []),
+    [selectedClient],
+  );
 
   return (
     <>
@@ -269,7 +308,11 @@ export default function ClientsPage() {
                       <button className="btn btn-ghost btn-sm" onClick={() => setModalClient(selectedClient)}>
                         {t('common.edit')}
                       </button>
-                      <button className="btn btn-ghost btn-sm" onClick={() => handleOpenTranslationFile(selectedClient)}>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => handleOpenTranslationFile(sharedTranslationTask)}
+                        disabled={!sharedTranslationTask}
+                      >
                         {t('clients.openTranslationFile', 'Open Translation File')}
                       </button>
                       <button

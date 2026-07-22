@@ -1,5 +1,5 @@
 /*
- * Install Translation Center as a Windows Service.
+ * Install My Translator as a Windows Service.
  *
  * Run as Administrator:
  *   node service/install-service.js
@@ -25,10 +25,11 @@ const { execSync } = require('child_process');
 const { Service } = require('node-windows');
 
 const SERVICE_NAME = 'TranslationCenterService';
-const SERVICE_DESC = 'Translation Center backend (LAN server). Provides API and database for desktop clients.';
+const APP_EXECUTABLE_NAME = 'MyTranslator';
+const SERVICE_DESC = 'My Translator backend (LAN server). Provides API and database for desktop clients.';
 const ENTRY_SCRIPT = path.resolve(__dirname, 'index.js');
 const PORT = Number(process.env.TRANSLATION_CENTER_PORT) || 3001;
-const FW_RULE_NAME = 'Translation Center Service (TCP 3001)';
+const FW_RULE_NAME = 'My Translator Service (TCP 3001)';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -75,14 +76,18 @@ async function ensureServiceRunning() {
 //
 // At install time we look for the Electron exe shipped alongside this script.
 // In a packaged install the layout is:
-//   <InstallDir>/TranslationCenterDesktop.exe        <-- Electron app
+//   <InstallDir>/MyTranslator.exe                    <-- Electron app
 //   <InstallDir>/resources/app.asar                  <-- our code
 //   <InstallDir>/resources/app/service/index.js      <-- this file (when not packed)
 function findElectronExe() {
   const candidates = [
-    path.resolve(__dirname, '..', '..', 'TranslationCenterDesktop.exe'), // packaged: resources/service → <InstallDir>
+    path.resolve(__dirname, '..', '..', `${APP_EXECUTABLE_NAME}.exe`), // packaged: resources/service → <InstallDir>
+    path.resolve(__dirname, '..', '..', 'TranslationCenterDesktop.exe'),
+    path.resolve(__dirname, '..', '..', 'TranslationCenter.exe'),
     path.resolve(__dirname, '..', '..', '..', 'TranslationCenterDesktop.exe'),
     path.resolve(__dirname, '..', 'TranslationCenterDesktop.exe'),
+    path.resolve(__dirname, '..', `${APP_EXECUTABLE_NAME}.exe`),
+    path.resolve(process.cwd(), `${APP_EXECUTABLE_NAME}.exe`),
     path.resolve(process.cwd(), 'TranslationCenterDesktop.exe'),
   ];
   for (const p of candidates) {
@@ -105,7 +110,7 @@ function addFirewallRule() {
     `dir=in action=allow protocol=TCP`,
     `localport=${PORT}`,
     `profile=private,domain`, // do NOT expose on public Wi-Fi
-    `description="Translation Center backend"`,
+    `description="My Translator backend"`,
   ].join(' ');
   try {
     execSync(cmd, { stdio: 'inherit' });
@@ -131,7 +136,7 @@ function configureServiceStartup() {
 
 const electronExe = findElectronExe();
 if (!electronExe) {
-  console.error('[install] could not locate TranslationCenterDesktop.exe (Electron runtime). Aborting.');
+  console.error(`[install] could not locate ${APP_EXECUTABLE_NAME}.exe (Electron runtime). Aborting.`);
   process.exit(1);
 }
 console.log('[install] using runtime:', electronExe);

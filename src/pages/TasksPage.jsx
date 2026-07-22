@@ -16,6 +16,39 @@ const TRANSLATOR_STATUSES = ['all','assigned','in_progress','validating','valida
 const SENIOR_STATUSES     = ['all','in_review','validating','validated','completed','returned','cancelled'];
 const ASSIGNEE_ALL = 'all';
 const ASSIGNEE_UNASSIGNED = '__unassigned';
+const TASK_FILTERS_STORAGE_KEY = 'tc_tasks_filters_v1';
+
+function readStoredTaskFilters() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(TASK_FILTERS_STORAGE_KEY) || 'null');
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredTaskFilters(filters) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(TASK_FILTERS_STORAGE_KEY, JSON.stringify(filters));
+  } catch {}
+}
+
+function getInitialTaskFilters(searchParams) {
+  const stored = readStoredTaskFilters();
+  const fallbackRange = getPresetRange('year');
+
+  return {
+    activeTab: typeof stored?.activeTab === 'string' ? stored.activeTab : 'all',
+    search: typeof stored?.search === 'string' ? stored.search : '',
+    datePreset: typeof stored?.datePreset === 'string' ? stored.datePreset : 'year',
+    from: typeof stored?.from === 'string' ? stored.from : fallbackRange.from,
+    to: typeof stored?.to === 'string' ? stored.to : fallbackRange.to,
+    assigneeFilter: typeof stored?.assigneeFilter === 'string' ? stored.assigneeFilter : ASSIGNEE_ALL,
+    showOverdueOnly: searchParams.get('overdue') === '1' || stored?.showOverdueOnly === true,
+  };
+}
 
 export default function TasksPage() {
   const { t } = useTranslation();
@@ -24,15 +57,15 @@ export default function TasksPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const currency = t('common.currency');
+  const initialFilters = useMemo(() => getInitialTaskFilters(searchParams), []);
   const [tasks, setTasks] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('all');
-  const [search, setSearch] = useState('');
-  const [datePreset, setDatePreset] = useState('year');
-  const initialRange = getPresetRange('year');
-  const [from, setFrom] = useState(initialRange.from);
-  const [to, setTo] = useState(initialRange.to);
-  const [assigneeFilter, setAssigneeFilter] = useState(ASSIGNEE_ALL);
+  const [activeTab, setActiveTab] = useState(initialFilters.activeTab);
+  const [search, setSearch] = useState(initialFilters.search);
+  const [datePreset, setDatePreset] = useState(initialFilters.datePreset);
+  const [from, setFrom] = useState(initialFilters.from);
+  const [to, setTo] = useState(initialFilters.to);
+  const [assigneeFilter, setAssigneeFilter] = useState(initialFilters.assigneeFilter);
   const [page, setPage] = useState(1);
   const showOverdueOnly = searchParams.get('overdue') === '1';
 
@@ -56,8 +89,32 @@ export default function TasksPage() {
   }, [subscribe, fetchTasks]);
 
   useEffect(() => {
+    if (searchParams.get('overdue') || !initialFilters.showOverdueOnly) return;
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('overdue', '1');
+    setSearchParams(nextParams, { replace: true });
+  }, [initialFilters.showOverdueOnly, searchParams, setSearchParams]);
+
+  useEffect(() => {
+    if (STATUSES.includes(activeTab)) return;
+    setActiveTab('all');
+  }, [STATUSES, activeTab]);
+
+  useEffect(() => {
     setPage(1);
   }, [showOverdueOnly]);
+
+  useEffect(() => {
+    writeStoredTaskFilters({
+      activeTab,
+      search,
+      datePreset,
+      from,
+      to,
+      assigneeFilter,
+      showOverdueOnly,
+    });
+  }, [activeTab, search, datePreset, from, to, assigneeFilter, showOverdueOnly]);
 
   const assigneeOptions = useMemo(() => {
     const people = new Map();

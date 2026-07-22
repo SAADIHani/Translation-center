@@ -4,16 +4,16 @@ const path = require('path');
 const fs = require('fs');
 const { getDb, ensureTaskSchemaUpToDate } = require('../db');
 const { requireAuth } = require('../middleware');
-const { DATA_DIR, STORAGE_DIR } = require('../paths');
+const { DATA_DIR } = require('../paths');
 const {
   attachTranslationPairs,
+  getClientTranslationFileDefaults,
+  getClientWorkspaceDefaults,
   getDataAbsolutePath,
-  getTaskTranslationFileName,
+  getTaskOriginalsFolderDefaults,
   joinRelativeStoragePath,
-  normalizeRelativeStoragePath,
   parseTranslationPairs,
   replaceTaskTranslationPairs,
-  sanitizeSegment,
   summarizeTranslationPairs,
   upsertClient,
   writeWordFile,
@@ -203,6 +203,69 @@ function getActingWorkerId(user, task) {
 
 const REASSIGNABLE_TASK_STATUSES = new Set(['advance_paid', 'assigned', 'in_progress', 'returned']);
 
+function formatMoneyAmount(amount) {
+  return Number(amount || 0).toLocaleString('en-US', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+}
+
+function getTaskPaymentSnapshot(db, taskId) {
+  const payments = db.prepare(`
+    SELECT id, amount, payment_type, note, confirmed_by, confirmed_at
+    FROM payments
+    WHERE task_id = ?
+    ORDER BY confirmed_at ASC, id ASC
+  `).all(taskId);
+
+  const totalPaid = payments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
+  const advancePayment = payments.find((payment) => payment.payment_type === 'advance') || null;
+
+  return {
+    payments,
+    totalPaid,
+    advancePayment,
+    advanceAmount: advancePayment ? Number(advancePayment.amount || 0) : 0,
+  };
+}
+
+function syncTaskPaymentState(db, task, now) {
+  const snapshot = getTaskPaymentSnapshot(db, task.id);
+  let nextStatus = task.status;
+  let nextAdvanceConfirmed = Number(task.advance_confirmed) ? 1 : 0;
+
+  if (task.status === 'received' || task.status === 'advance_paid') {
+    if (snapshot.totalPaid > 0) {
+      nextStatus = 'advance_paid';
+      nextAdvanceConfirmed = 1;
+    } else {
+      nextStatus = 'received';
+      nextAdvanceConfirmed = 0;
+    }
+  } else if (snapshot.totalPaid > 0) {
+    nextAdvanceConfirmed = 1;
+  }
+
+  db.prepare(`
+    UPDATE tasks
+    SET advance_amount = ?, advance_confirmed = ?, status = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+    snapshot.advanceAmount,
+    nextAdvanceConfirmed,
+    nextStatus,
+    now,
+    task.id,
+  );
+
+  return {
+    ...snapshot,
+    nextStatus,
+    nextAdvanceConfirmed,
+    statusChanged: nextStatus !== task.status,
+  };
+}
+
 // GET /api/tasks
 router.get('/', (req, res) => {
   const db = getDb();
@@ -298,6 +361,7 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
       brought_by,
       notes,
       total_price,
+      advance_amount,
       translation_pairs,
     } = req.body || {};
 
@@ -345,20 +409,12 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
     const taskId = result.lastInsertRowid;
     replaceTaskTranslationPairs(db, taskId, translationPairs);
 
-    const paddedId = String(taskId).padStart(4, '0');
-    const pairSegment = translationPairs.length === 1
-      ? `${sanitizeSegment(firstPair.source_language)}_${sanitizeSegment(firstPair.target_language)}`
-      : 'multi_pair';
-    const folderName = `${paddedId}_${sanitizeSegment(client.full_name)}_${pairSegment}`;
-    const clientFolder = path.join(STORAGE_DIR, sanitizeSegment(client.full_name));
-    const taskFolder = path.join(clientFolder, folderName);
-    const originalFolder = path.join(taskFolder, 'original');
-    const newFolder = path.join(taskFolder, 'new');
+    const clientWorkspace = getClientWorkspaceDefaults(client);
+    const originalFolder = getTaskOriginalsFolderDefaults(client, taskId);
+    fs.mkdirSync(clientWorkspace.clientDir, { recursive: true });
+    fs.mkdirSync(originalFolder.absPath, { recursive: true });
 
-    fs.mkdirSync(originalFolder, { recursive: true });
-    fs.mkdirSync(newFolder, { recursive: true });
-
-    const storagePath = joinRelativeStoragePath('storage', sanitizeSegment(client.full_name), folderName);
+    const storagePath = clientWorkspace.storagePath;
     db.prepare('UPDATE tasks SET storage_path=? WHERE id=?').run(storagePath, taskId);
 
     const uploadedFiles = getUploadedOriginalFiles(req);
@@ -369,12 +425,12 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
     const takenNames = new Set();
     uploadedFiles.forEach((file, index) => {
       const safeName = makeSafeFileName(file.originalname, takenNames);
-      const destPath = path.join(originalFolder, safeName);
+      const destPath = path.join(originalFolder.absPath, safeName);
       fs.renameSync(file.path, destPath);
 
       insertOriginalTaskFile(db, {
         taskId,
-        storagePath: joinRelativeStoragePath(storagePath, 'original', safeName),
+        storagePath: joinRelativeStoragePath(originalFolder.filePath, safeName),
         fileName: safeName,
         uploadedBy: req.user.id,
         uploadedAt: now,
@@ -445,7 +501,9 @@ router.put('/:id', (req, res) => {
       brought_by || '',
       notes || '',
       parseFloat(total_price),
-      parseFloat(advance_amount) || 0,
+      advance_amount === undefined || advance_amount === null || advance_amount === ''
+        ? task.advance_amount
+        : (parseFloat(advance_amount) || 0),
       now,
       task.id,
     );
@@ -474,9 +532,8 @@ router.post('/:id/upload-originals', upload.fields([{ name: 'files', maxCount: 2
     }
 
     const documentEntries = resolveDocumentEntries(db, req.body?.document_entries, uploadedFiles.length);
-    const normalizedStoragePath = normalizeRelativeStoragePath(task.storage_path);
-    const originalFolder = getDataAbsolutePath(joinRelativeStoragePath(normalizedStoragePath, 'original'));
-    fs.mkdirSync(originalFolder, { recursive: true });
+    const originalFolder = getTaskOriginalsFolderDefaults(task, task.id);
+    fs.mkdirSync(originalFolder.absPath, { recursive: true });
 
     const takenNames = new Set(
       db.prepare("SELECT file_name FROM task_files WHERE task_id=? AND file_type='original'").all(task.id).map((file) => file.file_name),
@@ -485,12 +542,12 @@ router.post('/:id/upload-originals', upload.fields([{ name: 'files', maxCount: 2
 
     uploadedFiles.forEach((file, index) => {
       const safeName = makeSafeFileName(file.originalname, takenNames);
-      const destPath = path.join(originalFolder, safeName);
+      const destPath = path.join(originalFolder.absPath, safeName);
       fs.renameSync(file.path, destPath);
 
       insertOriginalTaskFile(db, {
         taskId: task.id,
-        storagePath: joinRelativeStoragePath(normalizedStoragePath, 'original', safeName),
+        storagePath: joinRelativeStoragePath(originalFolder.filePath, safeName),
         fileName: safeName,
         uploadedBy: req.user.id,
         uploadedAt: now,
@@ -546,6 +603,73 @@ router.patch('/:id/add-payment', (req, res) => {
     .run(task.id, req.user.id, task.status, task.status, `Additional payment recorded: ${amount}`, now);
 
   req.io.emit('task_updated', { taskId: task.id, status: task.status });
+  res.json({ ok: true });
+});
+
+router.patch('/:id/payments/:paymentId', (req, res) => {
+  if (req.user.role !== 'admin' && req.user.role !== 'reception') {
+    return res.status(403).json({ error: 'Admin or reception only' });
+  }
+
+  const amount = parseFloat(req.body?.amount);
+  const note = String(req.body?.note || '').trim();
+  if (!amount || amount <= 0) {
+    return res.status(400).json({ error: 'Valid payment amount required' });
+  }
+
+  const db = getDb();
+  const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
+  if (!task) return res.status(404).json({ error: 'Not found' });
+  if (['completed', 'cancelled'].includes(task.status)) {
+    return res.status(400).json({ error: 'Payments can no longer be edited for this task' });
+  }
+
+  const payment = db.prepare('SELECT * FROM payments WHERE id=? AND task_id=?').get(req.params.paymentId, task.id);
+  if (!payment) return res.status(404).json({ error: 'Payment not found' });
+
+  const now = new Date().toISOString();
+  db.prepare('UPDATE payments SET amount=?, note=? WHERE id=?')
+    .run(amount, note || payment.note || null, payment.id);
+
+  const sync = syncTaskPaymentState(db, task, now);
+  const historyNote = sync.statusChanged
+    ? `Payment updated from ${formatMoneyAmount(payment.amount)} to ${formatMoneyAmount(amount)} and task moved to ${sync.nextStatus}`
+    : `Payment updated from ${formatMoneyAmount(payment.amount)} to ${formatMoneyAmount(amount)}`;
+
+  db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
+    .run(task.id, req.user.id, task.status, sync.nextStatus, historyNote, now);
+
+  req.io.emit('task_updated', { taskId: task.id, status: sync.nextStatus });
+  res.json({ ok: true });
+});
+
+router.delete('/:id/payments/:paymentId', (req, res) => {
+  if (req.user.role !== 'admin' && req.user.role !== 'reception') {
+    return res.status(403).json({ error: 'Admin or reception only' });
+  }
+
+  const db = getDb();
+  const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
+  if (!task) return res.status(404).json({ error: 'Not found' });
+  if (['completed', 'cancelled'].includes(task.status)) {
+    return res.status(400).json({ error: 'Payments can no longer be deleted for this task' });
+  }
+
+  const payment = db.prepare('SELECT * FROM payments WHERE id=? AND task_id=?').get(req.params.paymentId, task.id);
+  if (!payment) return res.status(404).json({ error: 'Payment not found' });
+
+  const now = new Date().toISOString();
+  db.prepare('DELETE FROM payments WHERE id=?').run(payment.id);
+
+  const sync = syncTaskPaymentState(db, task, now);
+  const historyNote = sync.statusChanged
+    ? `Payment deleted (${formatMoneyAmount(payment.amount)}) and task moved to ${sync.nextStatus}`
+    : `Payment deleted (${formatMoneyAmount(payment.amount)})`;
+
+  db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
+    .run(task.id, req.user.id, task.status, sync.nextStatus, historyNote, now);
+
+  req.io.emit('task_updated', { taskId: task.id, status: sync.nextStatus });
   res.json({ ok: true });
 });
 
@@ -834,17 +958,16 @@ router.post('/:id/upload-translation', upload.single('file'), (req, res) => {
   }
 
   const now = new Date().toISOString();
-  const normalizedStoragePath = normalizeRelativeStoragePath(task.storage_path);
-  const newFolder = getDataAbsolutePath(joinRelativeStoragePath(normalizedStoragePath, 'new'));
-  fs.mkdirSync(newFolder, { recursive: true });
-
   const ext = path.extname(req.file.originalname) || '.docx';
-  const safeName = getTaskTranslationFileName(task, ext);
-  const destPath = path.join(newFolder, safeName);
+  const translationFile = getClientTranslationFileDefaults(task, ext);
+  fs.mkdirSync(translationFile.clientDir, { recursive: true });
+
+  const safeName = translationFile.fileName;
+  const destPath = translationFile.absPath;
   replaceFileIfExists(destPath);
   fs.renameSync(req.file.path, destPath);
 
-  const filePath = joinRelativeStoragePath(normalizedStoragePath, 'new', safeName);
+  const filePath = translationFile.filePath;
   console.info('[tasks:upload-translation] saving', {
     taskId: task.id,
     incomingName: req.file.originalname,
@@ -877,19 +1000,15 @@ router.post('/:id/upload-translation', upload.single('file'), (req, res) => {
 });
 
 // POST /api/tasks/:id/prepare-translation
-// Copies Word originals into /new/, or creates translated.docx for non-Word originals.
+// Reuses the client's shared translation file, or creates it from the first original.
 router.post('/:id/prepare-translation', async (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Not found' });
 
-  const normalizedStoragePath = normalizeRelativeStoragePath(task.storage_path);
-  const newFolder = getDataAbsolutePath(joinRelativeStoragePath(normalizedStoragePath, 'new'));
-  fs.mkdirSync(newFolder, { recursive: true });
-
   // If a Word translated file already exists, just return it. Older builds may
   // have created translated.pdf/txt/etc.; replace those with a Word work file.
-  const existing = db.prepare("SELECT * FROM task_files WHERE task_id=? AND file_type='translated'").get(task.id);
+  let currentTranslatedFile = db.prepare("SELECT * FROM task_files WHERE task_id=? AND file_type='translated'").get(task.id);
 
   try {
     const originalFiles = db.prepare(`
@@ -904,43 +1023,55 @@ router.post('/:id/prepare-translation', async (req, res) => {
     const original = originalFiles[0];
     const canCopyOriginal = originalFiles.length === 1 && translationPairs.length <= 1 && isWordFile(original.file_name);
     const ext = canCopyOriginal ? path.extname(original.file_name).toLowerCase() : '.docx';
-    const safeName = getTaskTranslationFileName(task, ext);
-    const destPath = path.join(newFolder, safeName);
-    const filePath = joinRelativeStoragePath(normalizedStoragePath, 'new', safeName);
+    const translationFile = getClientTranslationFileDefaults(task, ext);
+    const safeName = translationFile.fileName;
+    const destPath = translationFile.absPath;
+    const filePath = translationFile.filePath;
     const now = new Date().toISOString();
+    fs.mkdirSync(translationFile.clientDir, { recursive: true });
 
-    if (existing && isWordFile(existing.file_name)) {
-      const existingAbsPath = getDataAbsolutePath(existing.file_path);
+    if (currentTranslatedFile && isWordFile(currentTranslatedFile.file_name)) {
+      const existingAbsPath = getDataAbsolutePath(currentTranslatedFile.file_path);
       if (!fs.existsSync(existingAbsPath)) {
-        db.prepare('DELETE FROM task_files WHERE id=?').run(existing.id);
+        db.prepare('DELETE FROM task_files WHERE id=?').run(currentTranslatedFile.id);
+        currentTranslatedFile = null;
       } else {
-        if (existing.file_path !== filePath) {
-          replaceFileIfExists(destPath);
-          fs.renameSync(existingAbsPath, destPath);
+        if (currentTranslatedFile.file_path !== filePath) {
+          if (!fs.existsSync(destPath)) {
+            replaceFileIfExists(destPath);
+            fs.renameSync(existingAbsPath, destPath);
+          }
           db.prepare('UPDATE task_files SET file_name=?, file_path=?, uploaded_at=? WHERE id=?')
-            .run(safeName, filePath, now, existing.id);
+            .run(safeName, filePath, now, currentTranslatedFile.id);
         }
         return res.json({ ok: true, absPath: destPath, filePath, fileName: safeName });
       }
     }
 
-    replaceFileIfExists(destPath);
-    if (canCopyOriginal) {
-      const originalAbsPath = getDataAbsolutePath(original.file_path);
-      fs.copyFileSync(originalAbsPath, destPath);
-    } else {
-      await writeWordFile(destPath);
+    if (!currentTranslatedFile && fs.existsSync(destPath)) {
+      db.prepare('INSERT INTO task_files (task_id, file_type, file_name, file_path, uploaded_by, uploaded_at) VALUES (?,?,?,?,?,?)')
+        .run(task.id, 'translated', safeName, filePath, req.user.id, now);
+      return res.json({ ok: true, absPath: destPath, filePath, fileName: safeName });
     }
 
-    if (existing) {
-      if (existing.file_path && existing.file_path !== filePath) {
-        const existingAbsPath = getDataAbsolutePath(existing.file_path);
+    if (!fs.existsSync(destPath)) {
+      if (canCopyOriginal) {
+        const originalAbsPath = getDataAbsolutePath(original.file_path);
+        fs.copyFileSync(originalAbsPath, destPath);
+      } else {
+        await writeWordFile(destPath);
+      }
+    }
+
+    if (currentTranslatedFile) {
+      if (currentTranslatedFile.file_path && currentTranslatedFile.file_path !== filePath) {
+        const existingAbsPath = getDataAbsolutePath(currentTranslatedFile.file_path);
         if (existingAbsPath !== destPath && fs.existsSync(existingAbsPath)) {
           try { fs.unlinkSync(existingAbsPath); } catch (_) {}
         }
       }
       db.prepare('UPDATE task_files SET file_name=?, file_path=?, uploaded_at=? WHERE id=?')
-        .run(safeName, filePath, now, existing.id);
+        .run(safeName, filePath, now, currentTranslatedFile.id);
     } else {
       db.prepare('INSERT INTO task_files (task_id, file_type, file_name, file_path, uploaded_by, uploaded_at) VALUES (?,?,?,?,?,?)')
         .run(task.id, 'translated', safeName, filePath, req.user.id, now);
@@ -1008,14 +1139,13 @@ router.get('/:id/translation-abspath', (req, res) => {
 });
 
 // GET /api/tasks/:id/new-folder-abspath
-// Returns the absolute path to the /new/ folder for this task (for shell.openPath folder)
+// Returns the absolute path to the client workspace for this task (for shell.openPath folder)
 router.get('/:id/new-folder-abspath', (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
   if (!task || !task.storage_path) return res.status(404).json({ error: 'Not found' });
 
-  const absFolderPath = getDataAbsolutePath(joinRelativeStoragePath(task.storage_path, 'new'));
-  // Ensure the folder exists
+  const absFolderPath = getDataAbsolutePath(task.storage_path);
   fs.mkdirSync(absFolderPath, { recursive: true });
   res.json({ absFolderPath });
 });

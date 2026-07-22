@@ -59,6 +59,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
   const isElectron = !!window.electronAPI;
   const hasOriginalFiles = originalFiles.length > 0;
   const translationWatchKey = `task-${task.id}-translation`;
+  const translationWorkspaceName = task.client_name || task.client_full_name || `client-${task.client_id || task.id}`;
 
   useEffect(() => {
     if (!isElectron) return undefined;
@@ -99,10 +100,11 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     translationLocalCopyRef.current = null;
   }, [task.id]);
 
-  const saveClientBytes = useCallback(async ({ workspaceId, fileName, bytes }) => {
+  const saveClientBytes = useCallback(async ({ workspaceId, workspaceName, fileName, bytes }) => {
     if (!isElectron) throw new Error('Desktop app is required to open local files');
     const saved = await window.electronAPI.saveClientFile({
       taskId: workspaceId,
+      workspaceName,
       fileName,
       bytes,
     });
@@ -110,10 +112,11 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     return saved;
   }, [isElectron]);
 
-  const getLocalClientFile = useCallback(async ({ workspaceId, fileName }) => {
+  const getLocalClientFile = useCallback(async ({ workspaceId, workspaceName, fileName }) => {
     if (!isElectron) return null;
     const result = await window.electronAPI.getClientFile({
       taskId: workspaceId,
+      workspaceName,
       fileName,
     });
     return result?.ok && result?.exists ? result : null;
@@ -128,6 +131,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     const bytes = await resp.arrayBuffer();
     return saveClientBytes({
       workspaceId: options.workspaceId ?? task.id,
+      workspaceName: options.workspaceName,
       fileName: options.fileName ?? file.file_name,
       bytes,
     });
@@ -135,18 +139,20 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
 
   const getOrCreateLocalServerFile = useCallback(async (file, options = {}) => {
     const workspaceId = options.workspaceId ?? task.id;
+    const workspaceName = options.workspaceName;
     const fileName = options.fileName ?? file?.file_name;
-    const existingLocalFile = await getLocalClientFile({ workspaceId, fileName });
+    const existingLocalFile = await getLocalClientFile({ workspaceId, workspaceName, fileName });
     if (existingLocalFile) {
       return { ...existingLocalFile, source: 'local-cache' };
     }
-    const downloaded = await cacheServerFile(file, { workspaceId, fileName });
+    const downloaded = await cacheServerFile(file, { workspaceId, workspaceName, fileName });
     return { ...downloaded, source: 'server-download' };
   }, [cacheServerFile, getLocalClientFile, task.id]);
 
   const refreshLocalServerFile = useCallback(async (file, options = {}) => (
     cacheServerFile(file, {
       workspaceId: options.workspaceId ?? task.id,
+      workspaceName: options.workspaceName,
       fileName: options.fileName ?? file?.file_name,
     })
   ), [cacheServerFile, task.id]);
@@ -227,6 +233,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
       ? remembered
       : await getLocalClientFile({
           workspaceId: task.id,
+          workspaceName: translationWorkspaceName,
           fileName: fallbackFileName,
         });
 
@@ -242,7 +249,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     translationLocalCopyRef.current = localCopy;
     await syncLocalTranslationCopy(localCopy.absPath, localCopy.fileName || fallbackFileName);
     return true;
-  }, [getLocalClientFile, isElectron, syncLocalTranslationCopy, task.id]);
+  }, [getLocalClientFile, isElectron, syncLocalTranslationCopy, task.id, translationWorkspaceName]);
 
   // ── Open in desktop editor ───────────────────────────────────────────────
   async function handleOpenInWord() {
@@ -258,6 +265,8 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
       const localCopy = await getOrCreateLocalServerFile({
         file_path: prepared.filePath,
         file_name: prepared.fileName || `${task.client_name || 'translation'}.docx`,
+      }, {
+        workspaceName: translationWorkspaceName,
       });
       translationLocalCopyRef.current = localCopy;
       debugLog('info', 'editor:open-translation:local-copy', {
@@ -371,6 +380,8 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
         : await getOrCreateLocalServerFile({
             file_path: translatedFile.file_path,
             file_name: translatedFile.file_name,
+          }, {
+            workspaceName: translationWorkspaceName,
           });
 
       translationLocalCopyRef.current = localCopy;

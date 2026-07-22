@@ -1,5 +1,5 @@
 {
-  "appName": "Centre de Traduction",
+  "appName": "My Translator",
   "login": {
     "title": "Connexion",
     "email": "Email",
@@ -74,7 +74,14 @@
     "initialPayment": "Paiement initial",
     "additionalPayment": "Paiement supplémentaire",
     "addPayment": "Ajouter un paiement",
+    "managePayments": "Gérer les paiements",
+    "paymentsSubtitle": "Suivez chaque montant reçu pour cette tâche au même endroit.",
+    "recordedPayments": "Paiements enregistrés",
+    "paymentAmount": "Montant du paiement",
     "additionalPaymentAdded": "Paiement supplémentaire ajouté",
+    "paymentUpdated": "Paiement mis à jour",
+    "paymentDeleted": "Paiement supprimé",
+    "deletePaymentConfirm": "Supprimer le paiement de {{amount}} ?",
     "paymentNotePlaceholder": "Note de paiement (optionnel)",
     "validPaymentRequired": "Veuillez saisir un montant valide",
     "status": "Statut",
@@ -485,8 +492,8 @@
     "deleteDeliveryCompanyConfirm": "Supprimer {{name}} ?"
   },
   "connectionGate": {
-    "title": "Connexion à Translation Center",
-    "subtitleUrl": "Saisissez l'adresse du serveur Translation Center de votre bureau.",
+    "title": "Connexion à My Translator",
+    "subtitleUrl": "Saisissez l'adresse du serveur My Translator de votre bureau.",
     "subtitleSecret": "Saisissez le secret d'installation imprimé sur le PC serveur.",
     "serverUrl": "URL du serveur",
     "urlPlaceholder": "http://192.168.1.50:3001",

@@ -1,5 +1,5 @@
 {
-  "appName": "مركز الترجمة",
+  "appName": "My Translator",
   "login": {
     "title": "تسجيل الدخول",
     "email": "البريد الإلكتروني",
@@ -74,7 +74,14 @@
     "initialPayment": "الدفعة الأولى",
     "additionalPayment": "دفعة إضافية",
     "addPayment": "إضافة دفعة",
+    "managePayments": "إدارة الدفعات",
+    "paymentsSubtitle": "تابع كل مبلغ تم استلامه لهذه المهمة من مكان واحد.",
+    "recordedPayments": "الدفعات المسجلة",
+    "paymentAmount": "مبلغ الدفعة",
     "additionalPaymentAdded": "تمت إضافة دفعة إضافية",
+    "paymentUpdated": "تم تحديث الدفعة",
+    "paymentDeleted": "تم حذف الدفعة",
+    "deletePaymentConfirm": "هل تريد حذف دفعة بقيمة {{amount}}؟",
     "paymentNotePlaceholder": "ملاحظة الدفع (اختياري)",
     "validPaymentRequired": "يرجى إدخال مبلغ صالح",
     "status": "الحالة",
@@ -485,8 +492,8 @@
     "deleteDeliveryCompanyConfirm": "حذف {{name}}؟"
   },
   "connectionGate": {
-    "title": "الاتصال بـ Translation Center",
-    "subtitleUrl": "أدخل عنوان خادم Translation Center الخاص بمكتبك.",
+    "title": "الاتصال بـ My Translator",
+    "subtitleUrl": "أدخل عنوان خادم My Translator الخاص بمكتبك.",
     "subtitleSecret": "أدخل سر التثبيت المطبوع على جهاز الخادم.",
     "serverUrl": "عنوان الخادم",
     "urlPlaceholder": "http://192.168.1.50:3001",

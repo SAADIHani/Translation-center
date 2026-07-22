@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import ExpenseQuickAction from './ExpenseQuickAction';
+import brandLogo from '../../electron/assets/my-translator-icon.png';
 import {
   canAccessCaisse,
   canAccessReports,
@@ -37,8 +38,15 @@ export default function AppLayout() {
     <div className="app-layout">
       <aside className="sidebar">
         <div className="sidebar-logo">
-          <h1>{t('appName')}</h1>
-          <p>{t('common.operationsConsole')} - {t(`roles.${user?.role}`)}</p>
+          <div className="sidebar-brand">
+            <div className="sidebar-brand-mark">
+              <img src={brandLogo} alt={`${t('appName')} logo`} />
+            </div>
+            <div className="sidebar-brand-copy">
+              <h1>{t('appName')}</h1>
+              <p>{t('common.operationsConsole')} - {t(`roles.${user?.role}`)}</p>
+            </div>
+          </div>
         </div>
 
         <div className="sidebar-section">Menu</div>

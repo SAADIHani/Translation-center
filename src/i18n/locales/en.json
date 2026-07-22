@@ -1,5 +1,5 @@
 {
-  "appName": "Translation Center",
+  "appName": "My Translator",
   "login": {
     "title": "Sign In",
     "email": "Email",
@@ -74,7 +74,14 @@
     "initialPayment": "Initial Payment",
     "additionalPayment": "Additional Payment",
     "addPayment": "Add Payment",
+    "managePayments": "Manage Payments",
+    "paymentsSubtitle": "Track every amount received for this task in one place.",
+    "recordedPayments": "Recorded Payments",
+    "paymentAmount": "Payment amount",
     "additionalPaymentAdded": "Additional payment added",
+    "paymentUpdated": "Payment updated",
+    "paymentDeleted": "Payment deleted",
+    "deletePaymentConfirm": "Delete the payment of {{amount}}?",
     "paymentNotePlaceholder": "Payment note (optional)",
     "validPaymentRequired": "Please enter a valid payment amount",
     "status": "Status",
@@ -190,7 +197,7 @@
   },
   "dashboard": {
     "title": "Dashboard",
-    "heroKicker": "Translation Center",
+    "heroKicker": "My Translator",
     "heroTitle": "Monitor every task lane in one view.",
     "heroText": "Track reception, assignment, review, validation, and overdue pressure across the whole center with a clearer operational snapshot.",
     "openWorkflow": "Open Workflow",
@@ -485,8 +492,8 @@
     "deleteDeliveryCompanyConfirm": "Delete {{name}}?"
   },
   "connectionGate": {
-    "title": "Connect to Translation Center",
-    "subtitleUrl": "Enter the address of your office's Translation Center server.",
+    "title": "Connect to My Translator",
+    "subtitleUrl": "Enter the address of your office's My Translator server.",
     "subtitleSecret": "Enter the install secret printed on the server PC.",
     "serverUrl": "Server URL",
     "urlPlaceholder": "http://192.168.1.50:3001",
