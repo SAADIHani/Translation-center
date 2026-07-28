@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, nativeImage } = require('electron');
 const path = require('path');
 const fs   = require('fs');
+const crypto = require('crypto');
 require('./logger');
 const net = require('net');
 const { execFileSync, spawn } = require('child_process');
@@ -235,6 +236,73 @@ function bufferFromIpcBytes(bytes) {
   if (Array.isArray(bytes)) return Buffer.from(bytes);
   if (Array.isArray(bytes.data)) return Buffer.from(bytes.data);
   return Buffer.from(bytes);
+}
+
+function computeBufferHash(buffer) {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+function computeFileHash(absPath) {
+  return computeBufferHash(fs.readFileSync(absPath));
+}
+
+function getClientFileMetaPath(absPath) {
+  return `${absPath}.tcmeta.json`;
+}
+
+function readClientFileMeta(absPath) {
+  const metaPath = getClientFileMetaPath(absPath);
+  if (!fs.existsSync(metaPath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeClientFileMeta(absPath, nextMeta = {}) {
+  const metaPath = getClientFileMetaPath(absPath);
+  const normalized = {
+    version: 1,
+    serverHash: nextMeta.serverHash || null,
+    syncedHash: nextMeta.syncedHash || null,
+    serverUploadedAt: nextMeta.serverUploadedAt || null,
+    lastSyncedAt: nextMeta.lastSyncedAt || new Date().toISOString(),
+    source: nextMeta.source || 'unknown',
+  };
+  fs.writeFileSync(metaPath, JSON.stringify(normalized, null, 2));
+  return normalized;
+}
+
+function buildClientFileState(absPath, folderPath, fileName) {
+  if (!fs.existsSync(absPath)) {
+    return { ok: false, exists: false, absPath, folderPath, fileName };
+  }
+
+  const stats = fs.statSync(absPath);
+  return {
+    ok: true,
+    exists: true,
+    absPath,
+    folderPath,
+    fileName,
+    hash: computeFileHash(absPath),
+    mtimeMs: stats.mtimeMs,
+    size: stats.size,
+    meta: readClientFileMeta(absPath),
+  };
+}
+
+function createClientFileBackup(absPath, reason = 'backup') {
+  const folderPath = path.dirname(absPath);
+  const ext = path.extname(absPath);
+  const baseName = path.basename(absPath, ext);
+  const safeReason = String(reason || 'backup').replace(/[^a-z0-9_-]+/gi, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '') || 'backup';
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupName = `${baseName}.${safeReason}.${stamp}${ext}`;
+  const backupPath = path.join(folderPath, backupName);
+  fs.copyFileSync(absPath, backupPath);
+  return backupPath;
 }
 
 function sleep(ms) {
@@ -1090,8 +1158,9 @@ ipcMain.handle('client-file:save', async (_event, { taskId, workspaceName, fileN
     fs.mkdirSync(folderPath, { recursive: true });
     const safeName = sanitizeLocalFileName(fileName);
     const absPath = path.join(folderPath, safeName);
-    fs.writeFileSync(absPath, bufferFromIpcBytes(bytes));
-    return { ok: true, absPath, folderPath, fileName: safeName };
+    const buffer = bufferFromIpcBytes(bytes);
+    fs.writeFileSync(absPath, buffer);
+    return { ok: true, absPath, folderPath, fileName: safeName, hash: computeBufferHash(buffer) };
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -1101,7 +1170,16 @@ ipcMain.handle('client-file:read', async (_event, absPath) => {
   try {
     if (!isInsideClientFilesDir(absPath)) return { ok: false, error: 'File is outside the client working folder' };
     if (!fs.existsSync(absPath)) return { ok: false, error: 'File not found: ' + absPath };
-    return { ok: true, fileName: path.basename(absPath), bytes: fs.readFileSync(absPath) };
+    const bytes = fs.readFileSync(absPath);
+    const stats = fs.statSync(absPath);
+    return {
+      ok: true,
+      fileName: path.basename(absPath),
+      bytes,
+      hash: computeBufferHash(bytes),
+      mtimeMs: stats.mtimeMs,
+      meta: readClientFileMeta(absPath),
+    };
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -1115,15 +1193,38 @@ ipcMain.handle('client-file:get', async (_event, { taskId, workspaceName, fileNa
     if (!fs.existsSync(absPath) && workspaceName) {
       const restoredPath = hydrateLegacyClientFile(folderPath, safeName);
       if (restoredPath && fs.existsSync(restoredPath)) {
-        return { ok: true, exists: true, absPath: restoredPath, folderPath, fileName: safeName };
+        return buildClientFileState(restoredPath, folderPath, safeName);
       }
     }
-    if (!fs.existsSync(absPath)) {
-      return { ok: false, exists: false, absPath, folderPath, fileName: safeName };
-    }
-    return { ok: true, exists: true, absPath, folderPath, fileName: safeName };
+    return buildClientFileState(absPath, folderPath, safeName);
   } catch (error) {
     return { ok: false, exists: false, error: error.message };
+  }
+});
+
+ipcMain.handle('client-file:updateMeta', async (_event, { taskId, workspaceName, fileName, meta } = {}) => {
+  try {
+    const folderPath = getClientWorkspaceDir(workspaceName, taskId);
+    const safeName = sanitizeLocalFileName(fileName);
+    const absPath = path.join(folderPath, safeName);
+    if (!fs.existsSync(absPath)) {
+      return { ok: false, error: 'File not found: ' + absPath };
+    }
+    const nextMeta = writeClientFileMeta(absPath, meta || {});
+    return { ok: true, absPath, folderPath, fileName: safeName, meta: nextMeta };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+});
+
+ipcMain.handle('client-file:backup', async (_event, { absPath, reason } = {}) => {
+  try {
+    if (!isInsideClientFilesDir(absPath)) return { ok: false, error: 'File is outside the client working folder' };
+    if (!fs.existsSync(absPath)) return { ok: false, error: 'File not found: ' + absPath };
+    const backupPath = createClientFileBackup(absPath, reason);
+    return { ok: true, backupPath };
+  } catch (error) {
+    return { ok: false, error: error.message };
   }
 });
 

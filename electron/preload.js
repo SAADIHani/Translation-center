@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveClientFile: (payload) => ipcRenderer.invoke('client-file:save', payload),
   getClientFile: (payload) => ipcRenderer.invoke('client-file:get', payload),
   readClientFile: (absPath) => ipcRenderer.invoke('client-file:read', absPath),
+  updateClientFileMeta: (payload) => ipcRenderer.invoke('client-file:updateMeta', payload),
+  backupClientFile: (payload) => ipcRenderer.invoke('client-file:backup', payload),
   openClientTaskFolder: (taskId) => ipcRenderer.invoke('client-file:openTaskFolder', taskId),
 
   // Watch a translation file for external saves, returns { ok, error }

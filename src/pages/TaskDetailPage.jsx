@@ -23,6 +23,7 @@ import {
   formatDeadlineForStorage,
   getTodayDateInputValue,
 } from '../utils/deadlines';
+import { capitalizeFirst } from '../utils/textFormat';
 
 function isValidAlgerianPhone(value) {
   return /^(0)(5|6|7)\d{8}$/.test(String(value || '').replace(/\s+/g, ''));
@@ -156,7 +157,7 @@ export default function TaskDetailPage() {
 
   async function handleConfirmPayment() {
     const amount = parseFloat(confirmAmount) || task.advance_amount;
-    const ok = await doAction(() => api.confirmPayment(id, amount, paymentNote), t('tasks.paymentConfirmed'));
+    const ok = await doAction(() => api.confirmPayment(id, amount, capitalizeFirst(paymentNote.trim())), t('tasks.paymentConfirmed'));
     if (ok) {
       setShowPaymentModal(false);
       setConfirmAmount('');
@@ -167,7 +168,7 @@ export default function TaskDetailPage() {
   async function handleAddPayment() {
     const amount = parseFloat(extraPaymentAmount);
     if (!amount || amount <= 0) { addToast(t('tasks.validPaymentRequired'), 'error'); return; }
-    const ok = await doAction(() => api.addTaskPayment(id, amount, extraPaymentNote), t('tasks.additionalPaymentAdded'));
+    const ok = await doAction(() => api.addTaskPayment(id, amount, capitalizeFirst(extraPaymentNote.trim())), t('tasks.additionalPaymentAdded'));
     if (ok) {
       setShowPaymentModal(false);
       setExtraPaymentAmount('');
@@ -204,7 +205,7 @@ export default function TaskDetailPage() {
     }
 
     const ok = await doAction(
-      () => api.updateTaskPayment(id, payment.id, { amount, note: paymentEditNote }),
+      () => api.updateTaskPayment(id, payment.id, { amount, note: capitalizeFirst(paymentEditNote.trim()) }),
       t('tasks.paymentUpdated', 'Payment updated'),
     );
     if (ok) {
@@ -264,13 +265,16 @@ export default function TaskDetailPage() {
       addToast(t('tasks.deliveryCompanyRequired', 'Select a delivery company'), 'error');
       return;
     }
-    const ok = await doAction(() => api.completeTask(id, completionForm), t('tasks.taskCompletedFinal'));
+    const ok = await doAction(() => api.completeTask(id, {
+      ...completionForm,
+      recipient_name: capitalizeFirst(completionForm.recipient_name.trim()),
+    }), t('tasks.taskCompletedFinal'));
     if (ok) setShowCompleteModal(false);
   }
 
   async function handleReturn() {
     if (!feedbackText.trim()) { addToast(t('tasks.feedbackRequired'), 'error'); return; }
-    const ok = await doAction(() => api.returnTask(id, feedbackText), t('tasks.taskReturned'));
+    const ok = await doAction(() => api.returnTask(id, capitalizeFirst(feedbackText.trim())), t('tasks.taskReturned'));
     if (ok) {
       setShowFeedbackModal(false);
       setFeedbackText('');
@@ -279,7 +283,7 @@ export default function TaskDetailPage() {
 
   async function handleCancel() {
     if (!cancelReason.trim()) { addToast(t('tasks.cancelReasonRequired'), 'error'); return; }
-    const ok = await doAction(() => api.cancelTask(id, cancelReason), t('tasks.taskCancelled'));
+    const ok = await doAction(() => api.cancelTask(id, capitalizeFirst(cancelReason.trim())), t('tasks.taskCancelled'));
     if (ok) {
       setShowCancelModal(false);
       setCancelReason('');
@@ -400,6 +404,9 @@ export default function TaskDetailPage() {
 
     const ok = await doAction(() => api.updateTask(id, {
       ...editForm,
+      client_name: capitalizeFirst(editForm.client_name.trim()),
+      brought_by: capitalizeFirst(editForm.brought_by.trim()),
+      notes: capitalizeFirst(editForm.notes.trim()),
       deadline: formatDeadlineForStorage(editForm.deadline),
     }), t('tasks.taskUpdated'));
     if (ok) setShowEditModal(false);
@@ -452,7 +459,7 @@ export default function TaskDetailPage() {
     && ['advance_paid', 'assigned', 'in_progress', 'returned'].includes(task.status);
   const canCancelTask = isAdminOrReception && !['completed', 'cancelled'].includes(task.status);
   const quickFacts = [
-    { label: t('tasks.assignedTo'), value: task.assigned_to_name || t('tasks.unassigned') },
+    { label: t('tasks.assignedTo'), value: capitalizeFirst(task.assigned_to_name || t('tasks.unassigned')) },
     { label: t('tasks.remaining'), value: `${(task.remaining_amount || 0).toLocaleString()} ${currency}` },
     { label: t('tasks.filesCount'), value: String(task.files?.length || 0) },
     { label: t('tasks.updated'), value: new Date(task.updated_at).toLocaleDateString() },
@@ -515,11 +522,11 @@ export default function TaskDetailPage() {
             ← {t('common.back')}
           </button>
           <span className="topbar-title">
-            {t('tasks.task')} #{String(task.id).padStart(4, '0')} — {task.client_name}
+            {t('tasks.task')} #{String(task.id).padStart(4, '0')} — {capitalizeFirst(task.client_name)}
           </span>
           {isOverdue && (
             <span style={{ background: 'var(--red)', color: '#fff', borderRadius: 6, padding: '2px 8px', fontSize: 11, fontWeight: 700 }}>
-              ⚠ OVERDUE
+              ⚠ {t('tasks.overdue', 'Overdue')}
             </span>
           )}
         </div>
@@ -564,7 +571,7 @@ export default function TaskDetailPage() {
               {task.notes && (
                 <div style={{ marginTop: 16, padding: '10px 14px', background: 'var(--bg-3)', borderRadius: 8 }}>
                   <div style={{ fontSize: 11, color: 'var(--text-3)', fontWeight: 600, marginBottom: 4 }}>{t('tasks.notes')}</div>
-                  <div style={{ fontSize: 13, color: 'var(--text-1)' }}>{task.notes}</div>
+                  <div style={{ fontSize: 13, color: 'var(--text-1)' }}>{capitalizeFirst(task.notes)}</div>
                 </div>
               )}
             </div>
@@ -580,7 +587,7 @@ export default function TaskDetailPage() {
                       padding: '8px 12px', background: 'var(--bg-3)', borderRadius: 8
                     }}>
                       <div>
-                        <span style={{ fontSize: 13, color: 'var(--text-1)', fontWeight: 600 }}>{file.file_name}</span>
+                        <span style={{ fontSize: 13, color: 'var(--text-1)', fontWeight: 600 }}>{capitalizeFirst(file.file_name)}</span>
                         <span style={{
                           marginLeft: 8, fontSize: 10, padding: '2px 6px', borderRadius: 4,
                           background: file.file_type === 'original' ? 'var(--accent-dim)' : 'rgba(16,185,129,0.15)',
@@ -590,12 +597,12 @@ export default function TaskDetailPage() {
                         </span>
                         {file.file_type === 'original' && file.document_type_category_label ? (
                           <span className="editor-doc-tag" style={{ marginLeft: 8 }}>
-                            {file.document_type_category_label}
+                            {capitalizeFirst(file.document_type_category_label)}
                           </span>
                         ) : null}
                         {file.file_type === 'original' && file.document_type_name ? (
                           <span className="editor-doc-tag" style={{ marginLeft: 8 }}>
-                            {file.document_type_name}
+                            {capitalizeFirst(file.document_type_name)}
                           </span>
                         ) : null}
                       </div>
@@ -642,7 +649,7 @@ export default function TaskDetailPage() {
               <div className="card">
                 <div className="card-header">
                   <div>
-                    <div className="card-title">{t('nav.payments')}</div>
+                    <div className="card-title">{t('tasks.paymentInfoTitle', 'Payment information')}</div>
                     <div className="card-subtitle">{t('tasks.paymentsSubtitle', 'Track every amount received for this task in one place.')}</div>
                   </div>
                   {canManagePayments && (
@@ -656,7 +663,7 @@ export default function TaskDetailPage() {
                     <div key={payment.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '10px 12px', background: 'var(--bg-3)', borderRadius: 8 }}>
                       <div>
                         <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-1)' }}>{payment.payment_type === 'advance' ? t('tasks.initialPayment', 'Initial Payment') : t('tasks.additionalPayment')}</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{payment.note || '—'}</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{capitalizeFirst(payment.note) || '—'}</div>
                       </div>
                       <div style={{ textAlign: 'right' }}>
                         <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--green)' }}>{(payment.amount || 0).toLocaleString()} {currency}</div>
@@ -679,10 +686,10 @@ export default function TaskDetailPage() {
                       border: '1px solid rgba(239,68,68,0.2)', borderRadius: 8
                     }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--red)' }}>{fb.from_name}</span>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--red)' }}>{capitalizeFirst(fb.from_name)}</span>
                         <span style={{ fontSize: 11, color: 'var(--text-3)' }}>{new Date(fb.created_at).toLocaleString()}</span>
                       </div>
-                      <div style={{ fontSize: 13, color: 'var(--text-1)' }}>{fb.message}</div>
+                      <div style={{ fontSize: 13, color: 'var(--text-1)' }}>{capitalizeFirst(fb.message)}</div>
                     </div>
                   ))}
                 </div>
@@ -705,9 +712,9 @@ export default function TaskDetailPage() {
                         )}
                       </div>
                       <div style={{ paddingBottom: i < visibleHistory.length - 1 ? 16 : 0 }}>
-                        <div style={{ fontSize: 13, color: 'var(--text-1)', fontWeight: 500 }}>{h.note}</div>
+                        <div style={{ fontSize: 13, color: 'var(--text-1)', fontWeight: 500 }}>{capitalizeFirst(h.note)}</div>
                         <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 2 }}>
-                          {isAdminOrReception && h.changed_by_name && <span>{h.changed_by_name} · </span>}
+                          {isAdminOrReception && h.changed_by_name && <span>{capitalizeFirst(h.changed_by_name)} · </span>}
                           {new Date(h.changed_at).toLocaleString()}
                         </div>
                         {h.old_status && h.new_status && (
@@ -870,7 +877,7 @@ export default function TaskDetailPage() {
         <div className="modal-overlay" onClick={closePaymentModal}>
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 560 }}>
             <div className="modal-header">
-              <h3>{t('nav.payments')}</h3>
+              <h3>{t('tasks.paymentInfoTitle', 'Payment information')}</h3>
               <button className="modal-close" onClick={closePaymentModal}>✕</button>
             </div>
             <div className="modal-body" style={{ display: 'grid', gap: 18 }}>
@@ -918,7 +925,7 @@ export default function TaskDetailPage() {
                                   placeholder={t('tasks.paymentAmount', 'Payment amount')}
                                 />
                                 <input
-                                  className="input"
+                                  className="input input-capitalize-first"
                                   value={paymentEditNote}
                                   onChange={(event) => setPaymentEditNote(event.target.value)}
                                   placeholder={t('tasks.paymentNotePlaceholder')}
@@ -940,9 +947,9 @@ export default function TaskDetailPage() {
                                   <strong>{payment.payment_type === 'advance' ? t('tasks.initialPayment', 'Initial Payment') : t('tasks.additionalPayment')}</strong>
                                   <span>{new Date(payment.confirmed_at).toLocaleString()}</span>
                                 </div>
-                                <p>{payment.note || '—'}</p>
+                                <p>{capitalizeFirst(payment.note) || '—'}</p>
                                 {payment.confirmed_by_name ? (
-                                  <small>{payment.confirmed_by_name}</small>
+                                  <small>{capitalizeFirst(payment.confirmed_by_name)}</small>
                                 ) : null}
                               </div>
                               <div className="task-payment-side">
@@ -976,7 +983,7 @@ export default function TaskDetailPage() {
                     onChange={e => setConfirmAmount(e.target.value)}
                   />
                   <input
-                    className="input"
+                    className="input input-capitalize-first"
                     placeholder={t('tasks.notes')}
                     value={paymentNote}
                     onChange={e => setPaymentNote(e.target.value)}
@@ -999,7 +1006,7 @@ export default function TaskDetailPage() {
                     disabled={isFullyPaid}
                   />
                   <input
-                    className="input"
+                    className="input input-capitalize-first"
                     placeholder={t('tasks.notes')}
                     value={extraPaymentNote}
                     onChange={e => setExtraPaymentNote(e.target.value)}
@@ -1146,7 +1153,7 @@ export default function TaskDetailPage() {
                 <div className="form-group">
                   <label className="form-label">{t('tasks.clientName')} *</label>
                   <input
-                    className={`input${editErrors.client_name ? ' input-error' : ''}`}
+                    className={`input input-capitalize-first${editErrors.client_name ? ' input-error' : ''}`}
                     disabled={editClientFieldsLocked}
                     value={editForm.client_name}
                     onChange={(event) => setEditField('client_name', event.target.value)}
@@ -1183,7 +1190,7 @@ export default function TaskDetailPage() {
                 <div className="form-group">
                   <label className="form-label">{t('tasks.broughtBy', 'Person Who Brought the Documents')} *</label>
                   <input
-                    className={`input${editErrors.brought_by ? ' input-error' : ''}`}
+                    className={`input input-capitalize-first${editErrors.brought_by ? ' input-error' : ''}`}
                     value={editForm.brought_by}
                     onChange={(event) => setEditField('brought_by', event.target.value)}
                     placeholder={t('tasks.broughtByPlaceholder', 'Name of the person who dropped off the documents')}
@@ -1250,7 +1257,7 @@ export default function TaskDetailPage() {
               </div>
               <div>
                 <label className="form-label">{t('tasks.notes')}</label>
-                <textarea className="input" rows={4} value={editForm.notes} onChange={e => setEditField('notes', e.target.value)} style={{ resize: 'vertical' }} />
+                <textarea className="input input-capitalize-first" rows={4} value={editForm.notes} onChange={e => setEditField('notes', e.target.value)} style={{ resize: 'vertical' }} />
               </div>
             </div>
             <div className="modal-footer">
@@ -1296,7 +1303,7 @@ export default function TaskDetailPage() {
                   <div>
                     <label className="form-label">{t('tasks.recipientName', 'Collector Name')}</label>
                     <input
-                      className="input"
+                      className="input input-capitalize-first"
                       value={completionForm.recipient_name}
                       onChange={(event) => setCompletionForm((current) => ({ ...current, recipient_name: event.target.value }))}
                     />
@@ -1311,7 +1318,7 @@ export default function TaskDetailPage() {
                     >
                       <option value="">{t('tasks.selectDeliveryCompany', 'Select a delivery company')}</option>
                       {deliveryCompanies.map((company) => (
-                        <option key={company.id} value={company.id}>{company.name}</option>
+                        <option key={company.id} value={company.id}>{capitalizeFirst(company.name)}</option>
                       ))}
                     </select>
                   </div>
@@ -1347,7 +1354,7 @@ export default function TaskDetailPage() {
               )}
               <label className="form-label">{t('tasks.cancelReason')} *</label>
               <textarea
-                className="input"
+                className="input input-capitalize-first"
                 rows={4}
                 placeholder={t('tasks.cancelReasonPlaceholder')}
                 value={cancelReason}
@@ -1381,7 +1388,7 @@ export default function TaskDetailPage() {
             <div className="modal-body">
               <label className="form-label">{t('tasks.feedbackMessage')}</label>
               <textarea
-                className="input"
+                className="input input-capitalize-first"
                 rows={5}
                 placeholder={t('tasks.feedbackPlaceholder')}
                 value={feedbackText}
@@ -1408,10 +1415,11 @@ export default function TaskDetailPage() {
 }
 
 function InfoRow({ label, value }) {
+  const displayValue = typeof value === 'string' ? capitalizeFirst(value) : value;
   return (
     <div>
       <div style={{ fontSize: 11, color: 'var(--text-3)', fontWeight: 600, marginBottom: 2 }}>{label}</div>
-      <div style={{ fontSize: 13, color: 'var(--text-1)' }}>{value}</div>
+      <div style={{ fontSize: 13, color: 'var(--text-1)' }}>{displayValue}</div>
     </div>
   );
 }

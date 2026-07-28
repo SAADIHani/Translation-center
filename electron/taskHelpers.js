@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const mammoth = require('mammoth');
 const { Document, HeadingLevel, Packer, Paragraph, TextRun } = require('docx');
 const { STORAGE_DIR, DATA_DIR } = require('./paths');
@@ -32,6 +33,13 @@ function sanitizeFileName(value, fallback = 'document') {
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
     .trim();
   return baseName || fallback;
+}
+
+function capitalizeFirstText(value) {
+  if (typeof value !== 'string') return value;
+  return value.replace(/^(\s*)(\p{L})/u, (_match, leading, firstChar) => (
+    `${leading}${firstChar.toLocaleUpperCase()}`
+  ));
 }
 
 function splitRelativeStoragePath(value) {
@@ -186,7 +194,7 @@ function validateClientPayload({ full_name, phone, email }) {
 }
 
 function upsertClient(db, payload) {
-  const fullName = String(payload.full_name || '').trim();
+  const fullName = capitalizeFirstText(String(payload.full_name || '').trim());
   const phone = normalizePhoneNumber(payload.phone);
   const email = String(payload.email || '').trim().toLowerCase();
   validateClientPayload({ full_name: fullName, phone, email });
@@ -321,6 +329,12 @@ async function writeWordFile(absPath, children = [new Paragraph('')]) {
   });
   const buffer = await Packer.toBuffer(doc);
   fs.writeFileSync(absPath, buffer);
+}
+
+function computeFileHash(absPath) {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(absPath));
+  return hash.digest('hex');
 }
 
 function getClientMasterDocumentDefaults(client) {
@@ -467,6 +481,8 @@ module.exports = {
   attachTranslationPairs,
   replaceTaskTranslationPairs,
   writeWordFile,
+  computeFileHash,
+  capitalizeFirstText,
   ensureClientMasterDocument,
   rebuildClientMasterDocument,
 };

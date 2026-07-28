@@ -1493,6 +1493,10 @@ button, input, select, textarea { font: inherit; }
 .input[type="select"], .form-select, select.input { cursor: pointer; }
 .form-hint { font-size: 11px; color: var(--text-3); }
 .form-error { font-size: 11px; color: var(--red); margin-top: 2px; }
+.input-capitalize-first,
+.text-capitalize-first {
+  text-transform: capitalize;
+}
 
 /* ── Task intake ── */
 .task-form-main-grid {

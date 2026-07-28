@@ -4,7 +4,8 @@
   "description": "Tradexa — local-network desktop application",
   "main": "electron/main.js",
   "scripts": {
-    "dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && nodemon --watch electron --ext js --exec electron .\"",
+    "ensure:electron": "node scripts/ensure-electron-runtime.js",
+    "dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && nodemon --watch electron --ext js --exec \\\"node scripts/run-electron.js\\\" .\"",
     "dev:trial-expired": "node scripts/run-with-activation-test-mode.js expired npm run dev",
     "build": "vite build && node scripts/build-win.js",
     "build:win": "vite build && node scripts/build-win.js",
@@ -16,9 +17,9 @@
     "service:uninstall": "node service/uninstall-service.js",
     "service:show-secret": "node service/show-secret.js",
     "preview": "vite preview",
-    "electron": "electron .",
+    "electron": "node scripts/run-electron.js .",
     "server": "node electron/server.js",
-    "postinstall": "electron-rebuild -f -w better-sqlite3"
+    "postinstall": "npm run ensure:electron && electron-rebuild -f -w better-sqlite3"
   },
   "keywords": [],
   "author": "Tradexa",

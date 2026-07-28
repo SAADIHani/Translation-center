@@ -1,7 +1,7 @@
 const router = require('express').Router();
 const { getDb } = require('../db');
 const { requireAuth, requireStrictAdmin } = require('../middleware');
-const { attachTranslationPairs } = require('../taskHelpers');
+const { attachTranslationPairs, capitalizeFirstText } = require('../taskHelpers');
 
 router.use(requireAuth);
 
@@ -162,7 +162,9 @@ router.get('/expenses', (req, res) => {
 // ── POST /api/caisse/expenses — any authenticated user ──────────────────────
 router.post('/expenses', (req, res) => {
   try {
-    const { label, amount, category, note } = req.body;
+    const { amount, category } = req.body;
+    const label = capitalizeFirstText(String(req.body?.label || '').trim());
+    const note = capitalizeFirstText(String(req.body?.note || '').trim());
     if (!label || !amount) return res.status(400).json({ error: 'label and amount required' });
 
     const db = getDb();
@@ -183,7 +185,9 @@ router.post('/expenses', (req, res) => {
 // ── PUT /api/caisse/expenses/:id — admin only ────────────────────────────────
 router.put('/expenses/:id', requireStrictAdmin, (req, res) => {
   try {
-    const { label, amount, category, note } = req.body;
+    const { amount, category } = req.body;
+    const label = capitalizeFirstText(String(req.body?.label || '').trim());
+    const note = capitalizeFirstText(String(req.body?.note || '').trim());
     if (!label || !amount) return res.status(400).json({ error: 'label and amount required' });
 
     const db = getDb();

@@ -7,6 +7,7 @@ import StatusBadge from '../components/StatusBadge';
 import DateRangeFilter from '../components/DateRangeFilter';
 import PaginationControls from '../components/PaginationControls';
 import { getPresetRange, isWithinDateRange, paginate } from '../utils/dateFilters';
+import { capitalizeFirst } from '../utils/textFormat';
 
 const EXPENSE_CATEGORIES = [
   { value: 'consumable', label: 'Consommables',  color: '#f97316' },
@@ -22,6 +23,11 @@ function catLabel(val) {
 }
 function catColor(val) {
   return EXPENSE_CATEGORIES.find(c => c.value === val)?.color || '#64748b';
+}
+
+function formatDisplay(value) {
+  const formatted = capitalizeFirst(String(value || '').trim());
+  return formatted || '—';
 }
 
 // ── Stat card ─────────────────────────────────────────────────────────────────
@@ -54,7 +60,7 @@ function MovBadge({ type }) {
 }
 
 // ── Add expense modal ─────────────────────────────────────────────────────────
-function ExpenseModal({ expense, readOnly = false, onClose, onSaved, addToast }) {
+function ExpenseModal({ expense, readOnly = false, onClose, onSaved, addToast, currency, t }) {
   const [form, setForm] = useState({
     label: expense?.label || '',
     amount: expense?.amount || '',
@@ -65,17 +71,19 @@ function ExpenseModal({ expense, readOnly = false, onClose, onSaved, addToast })
 
   async function handleSave() {
     if (readOnly) return onClose();
-    if (!form.label.trim() || !form.amount) {
-      addToast('Label et montant requis', 'error'); return;
+    const normalizedLabel = capitalizeFirst(form.label.trim());
+    const normalizedNote = capitalizeFirst(form.note.trim());
+    if (!normalizedLabel || !form.amount) {
+      addToast(t('expenses.validationRequired', 'Label and amount are required'), 'error'); return;
     }
     setSaving(true);
     try {
       if (expense?.id) {
-        await api.updateExpense(expense.id, form);
+        await api.updateExpense(expense.id, { ...form, label: normalizedLabel, note: normalizedNote });
         addToast('Dépense mise à jour', 'success');
       } else {
-        await api.addExpense(form);
-        addToast('Dépense enregistrée', 'success');
+        await api.addExpense({ ...form, label: normalizedLabel, note: normalizedNote });
+        addToast(t('expenses.added', 'Expense recorded'), 'success');
       }
       onSaved();
       onClose();
@@ -90,13 +98,13 @@ function ExpenseModal({ expense, readOnly = false, onClose, onSaved, addToast })
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 460 }}>
         <div className="modal-header">
-          <h3>{readOnly ? 'Détails de la dépense' : expense?.id ? 'Modifier la dépense' : 'Ajouter une dépense'}</h3>
+          <h3>{readOnly ? 'Détails de la dépense' : expense?.id ? 'Modifier la dépense' : t('expenses.addButton', 'Ajouter une dépense')}</h3>
           <button className="modal-close" onClick={onClose}>✕</button>
         </div>
         <div className="modal-body" style={{ gap: 14 }}>
           <div>
             <label className="form-label">Libellé *</label>
-            <input className="input"
+            <input className="input input-capitalize-first"
               disabled={readOnly}
               placeholder="Libellé"
               value={form.label} onChange={e => setForm(f => ({ ...f, label: e.target.value }))} />
@@ -121,7 +129,7 @@ function ExpenseModal({ expense, readOnly = false, onClose, onSaved, addToast })
           </div>
           <div>
             <label className="form-label">Note (optionnel)</label>
-            <textarea className="input" rows={2}
+            <textarea className="input input-capitalize-first" rows={2}
               disabled={readOnly}
               placeholder="Note"
               value={form.note} onChange={e => setForm(f => ({ ...f, note: e.target.value }))}
@@ -130,7 +138,7 @@ function ExpenseModal({ expense, readOnly = false, onClose, onSaved, addToast })
           {expense && (
             <div className="data-panel">
               <div className="hero-meta-label">Enregistré par</div>
-              <div style={{ fontSize: 13, fontWeight: 700 }}>{expense.recorded_by_name || '-'}</div>
+              <div style={{ fontSize: 13, fontWeight: 700 }}>{formatDisplay(expense.recorded_by_name)}</div>
               <div className="hero-meta-label" style={{ marginTop: 10 }}>Date</div>
               <div style={{ fontSize: 13, fontWeight: 700 }}>{expense.created_at ? new Date(expense.created_at).toLocaleString() : '-'}</div>
             </div>
@@ -340,7 +348,7 @@ export default function CaissePage() {
                   {movements.map((m, i) => (
                     <tr key={i}>
                       <td><MovBadge type={m.type} /></td>
-                      <td className="font-bold">{m.label || '—'}</td>
+                      <td className="font-bold">{formatDisplay(m.label)}</td>
                       <td>
                         {m.category
                           ? <span style={{ fontSize: 11, color: catColor(m.category), fontWeight: 600 }}>{catLabel(m.category)}</span>
@@ -354,9 +362,9 @@ export default function CaissePage() {
                           {m.amount >= 0 ? '+' : ''}{(m.amount || 0).toLocaleString()} {currency}
                         </span>
                       </td>
-                      <td className="text-sm text-muted">{m.by_name || '—'}</td>
+                      <td className="text-sm text-muted">{formatDisplay(m.by_name)}</td>
                       <td className="text-sm" style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {m.note || '—'}
+                        {formatDisplay(m.note)}
                       </td>
                       <td className="text-sm text-muted">{new Date(m.date).toLocaleString()}</td>
                     </tr>
@@ -407,12 +415,12 @@ export default function CaissePage() {
                 ) : pagedPayments.pageItems.map(p => (
                   <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => navigate(`/tasks/${p.task_id}`)}>
                     <td className="text-sm text-muted">#{String(p.task_id).padStart(4, '0')}</td>
-                    <td className="font-bold">{p.client_name || '—'}</td>
+                    <td className="font-bold">{formatDisplay(p.client_name)}</td>
                     <td className="text-sm">{p.language_pairs_summary || `${p.source_language} → ${p.target_language}`}</td>
                     <td><span style={{ color: 'var(--green)', fontWeight: 700 }}>{(p.amount || 0).toLocaleString()} {currency}</span></td>
                     <td><StatusBadge status={p.task_status} /></td>
-                    <td className="text-sm">{p.assigned_to_name || '—'}</td>
-                    <td className="text-sm">{p.confirmed_by_name || '—'}</td>
+                    <td className="text-sm">{formatDisplay(p.assigned_to_name)}</td>
+                    <td className="text-sm">{formatDisplay(p.confirmed_by_name)}</td>
                     <td className="text-sm text-muted">{new Date(p.confirmed_at).toLocaleString()}</td>
                   </tr>
                 ))}
@@ -462,15 +470,15 @@ export default function CaissePage() {
                   <tr><td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-3)', padding: 32 }}>Aucune dépense</td></tr>
                 ) : pagedExpenses.pageItems.map(e => (
                   <tr key={e.id}>
-                    <td className="font-bold">{e.label}</td>
+                    <td className="font-bold">{formatDisplay(e.label)}</td>
                     <td>
                       <span style={{ fontSize: 11, fontWeight: 700, color: catColor(e.category), padding: '2px 8px', borderRadius: 5, background: catColor(e.category) + '18' }}>
                         {catLabel(e.category)}
                       </span>
                     </td>
                      <td><span style={{ color: 'var(--red)', fontWeight: 700 }}>{(e.amount || 0).toLocaleString()} {currency}</span></td>
-                     <td className="text-sm text-muted" style={{ maxWidth: 200 }}>{e.note || '—'}</td>
-                     <td className="text-sm">{e.recorded_by_name || '—'}</td>
+                     <td className="text-sm text-muted" style={{ maxWidth: 200 }}>{formatDisplay(e.note)}</td>
+                     <td className="text-sm">{formatDisplay(e.recorded_by_name)}</td>
                      <td className="text-sm text-muted">{new Date(e.created_at).toLocaleString()}</td>
                      <td>
                       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
@@ -540,13 +548,13 @@ export default function CaissePage() {
                 ) : pagedRefunds.pageItems.map(r => (
                   <tr key={r.id} style={{ cursor: 'pointer' }} onClick={() => navigate(`/tasks/${r.task_id}`)}>
                     <td className="text-sm text-muted">#{String(r.task_id).padStart(4, '0')}</td>
-                    <td className="font-bold">{r.client_name || '—'}</td>
+                    <td className="font-bold">{formatDisplay(r.client_name)}</td>
                     <td><span style={{ color: 'var(--red)', fontWeight: 700 }}>{(r.amount || 0).toLocaleString()} {currency}</span></td>
                     <td className="text-sm" style={{ maxWidth: 260 }}>
-                      <span style={{ color: 'var(--text-1)' }}>{r.reason || '—'}</span>
+                      <span style={{ color: 'var(--text-1)' }}>{formatDisplay(r.reason)}</span>
                     </td>
                     <td><StatusBadge status={r.task_status} /></td>
-                    <td className="text-sm">{r.refunded_by_name || '—'}</td>
+                    <td className="text-sm">{formatDisplay(r.refunded_by_name)}</td>
                     <td className="text-sm text-muted">{new Date(r.refunded_at).toLocaleString()}</td>
                   </tr>
                 ))}
@@ -631,6 +639,8 @@ export default function CaissePage() {
           onClose={() => setShowAddExpense(false)}
           onSaved={fetchAll}
           addToast={addToast}
+          currency={currency}
+          t={t}
         />
       )}
 
@@ -641,6 +651,8 @@ export default function CaissePage() {
           onClose={() => setExpenseModal({ open: false, expense: null, readOnly: false })}
           onSaved={fetchAll}
           addToast={addToast}
+          currency={currency}
+          t={t}
         />
       )}
     </>

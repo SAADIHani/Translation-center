@@ -7,6 +7,7 @@ import { resetConnection } from '../components/ConnectionGate';
 import { api, apiFetch } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { buildDocumentTypeGroups } from '../utils/documentTypes';
+import { capitalizeFirst } from '../utils/textFormat';
 
 export default function ParametersPage() {
   const { t } = useTranslation();
@@ -307,17 +308,18 @@ export default function ParametersPage() {
   }
 
   async function handleSaveDeliveryCompany() {
-    if (!deliveryCompanyName.trim()) {
+    const normalizedName = capitalizeFirst(deliveryCompanyName.trim());
+    if (!normalizedName) {
       addToast(t('parameters.deliveryCompanyRequired', 'Delivery company name is required'), 'error');
       return;
     }
     setDeliveryBusy(true);
     try {
       if (editingDeliveryCompanyId) {
-        await api.updateDeliveryCompany(editingDeliveryCompanyId, { name: deliveryCompanyName });
+        await api.updateDeliveryCompany(editingDeliveryCompanyId, { name: normalizedName });
         addToast(t('parameters.deliveryCompanyUpdated', 'Delivery company updated'), 'success');
       } else {
-        await api.createDeliveryCompany({ name: deliveryCompanyName });
+        await api.createDeliveryCompany({ name: normalizedName });
         addToast(t('parameters.deliveryCompanyCreated', 'Delivery company added'), 'success');
       }
       setDeliveryCompanyName('');
@@ -359,7 +361,8 @@ export default function ParametersPage() {
       addToast(t('parameters.documentTypeCategoryRequired', 'Choose a document category'), 'error');
       return;
     }
-    if (!documentTypeName.trim()) {
+    const normalizedName = capitalizeFirst(documentTypeName.trim());
+    if (!normalizedName) {
       addToast(t('parameters.documentTypeNameRequired', 'Document name is required'), 'error');
       return;
     }
@@ -369,13 +372,13 @@ export default function ParametersPage() {
       if (editingDocumentTypeId) {
         await api.updateDocumentType(editingDocumentTypeId, {
           category_key: documentTypeCategoryKey,
-          name: documentTypeName,
+          name: normalizedName,
         });
         addToast(t('parameters.documentTypeUpdated', 'Document updated'), 'success');
       } else {
         await api.createDocumentType({
           category_key: documentTypeCategoryKey,
-          name: documentTypeName,
+          name: normalizedName,
         });
         addToast(t('parameters.documentTypeCreated', 'Document added'), 'success');
       }
@@ -1064,7 +1067,7 @@ export default function ParametersPage() {
                 <label className="form-label">{t('parameters.documentTypeName', 'Document name')}</label>
                 <div className="parameters-inline-row">
                   <input
-                    className="input"
+                    className="input input-capitalize-first"
                     value={documentTypeName}
                     onChange={(event) => setDocumentTypeName(event.target.value)}
                     placeholder={t('parameters.documentTypeNamePlaceholder', 'Ex: Acte de naissance')}
@@ -1103,7 +1106,7 @@ export default function ParametersPage() {
                         <div className="document-catalog-empty">{t('parameters.noDocumentTypesInCategory', 'No documents in this category yet')}</div>
                       ) : items.map((item) => (
                         <div key={item.id} className="data-panel document-catalog-item">
-                          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{item.name}</div>
+                          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{capitalizeFirst(item.name)}</div>
                           <div style={{ display: 'flex', gap: 8 }}>
                             <button
                               className="btn btn-ghost btn-sm"
@@ -1111,7 +1114,7 @@ export default function ParametersPage() {
                               onClick={() => {
                                 setEditingDocumentTypeId(item.id);
                                 setDocumentTypeCategoryKey(item.category_key);
-                                setDocumentTypeName(item.name);
+                                setDocumentTypeName(capitalizeFirst(item.name));
                               }}
                             >
                               {t('common.edit')}
@@ -1169,7 +1172,7 @@ export default function ParametersPage() {
                 <label className="form-label">{t('parameters.deliveryCompanyName', 'Company name')}</label>
                 <div className="parameters-inline-row">
                   <input
-                    className="input"
+                    className="input input-capitalize-first"
                     value={deliveryCompanyName}
                     onChange={(event) => setDeliveryCompanyName(event.target.value)}
                     placeholder={t('parameters.deliveryCompanyName', 'Company name')}
@@ -1202,7 +1205,7 @@ export default function ParametersPage() {
                 ) : deliveryCompanies.map((company) => (
                   <div key={company.id} className="data-panel" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                     <div>
-                      <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{company.name}</div>
+                      <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{capitalizeFirst(company.name)}</div>
                       <div style={{ fontSize: 12, color: 'var(--text-3)' }}>{new Date(company.created_at).toLocaleDateString()}</div>
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
@@ -1211,7 +1214,7 @@ export default function ParametersPage() {
                         type="button"
                         onClick={() => {
                           setEditingDeliveryCompanyId(company.id);
-                          setDeliveryCompanyName(company.name);
+                          setDeliveryCompanyName(capitalizeFirst(company.name));
                         }}
                       >
                         {t('common.edit')}

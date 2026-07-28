@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const { getDb } = require('../db');
 const { requireAuth, requireStrictAdmin } = require('../middleware');
+const { capitalizeFirstText } = require('../taskHelpers');
 
 router.use(requireAuth);
 
@@ -14,7 +15,7 @@ router.get('/', (_req, res) => {
 });
 
 router.post('/', requireStrictAdmin, (req, res) => {
-  const name = String(req.body?.name || '').trim();
+  const name = capitalizeFirstText(String(req.body?.name || '').trim());
   if (!name) return res.status(400).json({ error: 'Company name is required' });
 
   const now = new Date().toISOString();
@@ -30,7 +31,7 @@ router.post('/', requireStrictAdmin, (req, res) => {
 });
 
 router.put('/:id', requireStrictAdmin, (req, res) => {
-  const name = String(req.body?.name || '').trim();
+  const name = capitalizeFirstText(String(req.body?.name || '').trim());
   if (!name) return res.status(400).json({ error: 'Company name is required' });
 
   const db = getDb();

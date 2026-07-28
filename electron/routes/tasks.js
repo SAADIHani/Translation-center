@@ -7,8 +7,10 @@ const { requireAuth } = require('../middleware');
 const { DATA_DIR } = require('../paths');
 const {
   attachTranslationPairs,
+  capitalizeFirstText,
   getClientTranslationFileDefaults,
   getClientWorkspaceDefaults,
+  computeFileHash,
   getDataAbsolutePath,
   getTaskOriginalsFolderDefaults,
   joinRelativeStoragePath,
@@ -143,6 +145,17 @@ function replaceFileIfExists(absPath) {
   if (fs.existsSync(absPath)) {
     fs.unlinkSync(absPath);
   }
+}
+
+function buildTranslationFilePayload({ absPath, filePath, fileName, uploadedAt }) {
+  return {
+    ok: true,
+    absPath,
+    filePath,
+    fileName,
+    uploadedAt: uploadedAt || (fs.existsSync(absPath) ? fs.statSync(absPath).mtime.toISOString() : null),
+    fileHash: fs.existsSync(absPath) ? computeFileHash(absPath) : null,
+  };
 }
 
 function taskSelectSql(extraWhere = '') {
@@ -374,6 +387,8 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
 
     const db = getDb();
     const translationPairs = parseTranslationPairs(translation_pairs);
+    const normalizedBroughtBy = capitalizeFirstText(String(brought_by || '').trim());
+    const normalizedNotes = capitalizeFirstText(String(notes || '').trim());
     const client = upsertClient(db, {
       id: client_id || null,
       full_name: client_name,
@@ -398,8 +413,8 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
       firstPair.source_language,
       firstPair.target_language,
       deadline,
-      brought_by || '',
-      notes || '',
+      normalizedBroughtBy,
+      normalizedNotes,
       parseFloat(total_price) || 0,
       req.user.id,
       now,
@@ -475,6 +490,8 @@ router.put('/:id', (req, res) => {
     if (!task) return res.status(404).json({ error: 'Not found' });
 
     const translationPairs = parseTranslationPairs(translation_pairs);
+    const normalizedBroughtBy = capitalizeFirstText(String(brought_by || '').trim());
+    const normalizedNotes = capitalizeFirstText(String(notes || '').trim());
     const client = upsertClient(db, {
       id: client_id || task.client_id || null,
       full_name: client_name,
@@ -498,8 +515,8 @@ router.put('/:id', (req, res) => {
       firstPair.source_language,
       firstPair.target_language,
       deadline,
-      brought_by || '',
-      notes || '',
+      normalizedBroughtBy,
+      normalizedNotes,
       parseFloat(total_price),
       advance_amount === undefined || advance_amount === null || advance_amount === ''
         ? task.advance_amount
@@ -996,7 +1013,13 @@ router.post('/:id/upload-translation', upload.single('file'), (req, res) => {
     taskId: task.id,
     filePath,
   });
-  res.json({ ok: true, path: filePath });
+  res.json({
+    ok: true,
+    path: filePath,
+    fileName: safeName,
+    uploadedAt: now,
+    fileHash: computeFileHash(destPath),
+  });
 });
 
 // POST /api/tasks/:id/prepare-translation
@@ -1044,14 +1067,24 @@ router.post('/:id/prepare-translation', async (req, res) => {
           db.prepare('UPDATE task_files SET file_name=?, file_path=?, uploaded_at=? WHERE id=?')
             .run(safeName, filePath, now, currentTranslatedFile.id);
         }
-        return res.json({ ok: true, absPath: destPath, filePath, fileName: safeName });
+        return res.json(buildTranslationFilePayload({
+          absPath: destPath,
+          filePath,
+          fileName: safeName,
+          uploadedAt: currentTranslatedFile.uploaded_at || now,
+        }));
       }
     }
 
     if (!currentTranslatedFile && fs.existsSync(destPath)) {
       db.prepare('INSERT INTO task_files (task_id, file_type, file_name, file_path, uploaded_by, uploaded_at) VALUES (?,?,?,?,?,?)')
         .run(task.id, 'translated', safeName, filePath, req.user.id, now);
-      return res.json({ ok: true, absPath: destPath, filePath, fileName: safeName });
+      return res.json(buildTranslationFilePayload({
+        absPath: destPath,
+        filePath,
+        fileName: safeName,
+        uploadedAt: now,
+      }));
     }
 
     if (!fs.existsSync(destPath)) {
@@ -1077,7 +1110,12 @@ router.post('/:id/prepare-translation', async (req, res) => {
         .run(task.id, 'translated', safeName, filePath, req.user.id, now);
     }
 
-    res.json({ ok: true, absPath: destPath, filePath, fileName: safeName });
+    res.json(buildTranslationFilePayload({
+      absPath: destPath,
+      filePath,
+      fileName: safeName,
+      uploadedAt: now,
+    }));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

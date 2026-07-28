@@ -6,13 +6,14 @@ import { useSocket } from '../context/SocketContext';
 import StatusBadge from '../components/StatusBadge';
 import { summarizeTranslationPairs } from '../utils/translationPairs';
 import { formatDeadlineForDisplay } from '../utils/deadlines';
+import {
+  ensureFreshTranslationLocalCopy,
+  getTranslationWorkspaceName,
+  normalizeServerFilePath,
+} from '../utils/translationWorkspace';
 
 function isValidAlgerianPhone(value) {
   return /^(0)(5|6|7)\d{8}$/.test(String(value || '').replace(/\s+/g, ''));
-}
-
-function normalizeServerFilePath(filePath) {
-  return String(filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
 }
 
 function getSharedTranslationTask(tasks = []) {
@@ -20,10 +21,6 @@ function getSharedTranslationTask(tasks = []) {
     || tasks.find((task) => task.status !== 'cancelled')
     || tasks[0]
     || null;
-}
-
-function getTranslationWorkspaceName(task) {
-  return task?.client_name || task?.client_full_name || `client-${task?.client_id || task?.id || 'workspace'}`;
 }
 
 function ClientModal({ client, onClose, onSave }) {
@@ -179,28 +176,16 @@ export default function ClientsPage() {
       const workspaceName = getTranslationWorkspaceName(task);
 
       if (window.electronAPI) {
-        const localCopy = await window.electronAPI.getClientFile({
+        const localCopy = await ensureFreshTranslationLocalCopy({
           taskId: task.id,
           workspaceName,
-          fileName,
+          prepared,
+          onConflictBackup: () => {
+            addToast(t('editor.backupCreatedNotice', 'A stale local copy was backed up before the latest server version was restored.'), 'success');
+          },
         });
-        let absPath = localCopy?.ok && localCopy?.exists ? localCopy.absPath : '';
-
-        if (!absPath) {
-          const response = await apiFetch(`/files/${normalizeServerFilePath(prepared.filePath)}`);
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          const bytes = await response.arrayBuffer();
-          const saved = await window.electronAPI.saveClientFile({
-            taskId: task.id,
-            workspaceName,
-            fileName,
-            bytes,
-          });
-          if (!saved?.ok || !saved?.absPath) {
-            throw new Error(saved?.error || 'Could not save the translation file locally');
-          }
-          absPath = saved.absPath;
-        }
+        const absPath = localCopy?.absPath;
+        if (!absPath) throw new Error(t('editor.openFileLocationFailed', 'Could not prepare the local translation file'));
 
         const result = await window.electronAPI.openInWord(absPath);
         if (result?.error) throw new Error(result.error);

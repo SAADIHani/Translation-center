@@ -7,6 +7,7 @@ const {
   getDocumentCategoryLabel,
   isValidDocumentCategoryKey,
 } = require('../documentCatalog');
+const { capitalizeFirstText } = require('../taskHelpers');
 
 router.use(requireAuth);
 
@@ -28,7 +29,7 @@ router.get('/', (_req, res) => {
 
 router.post('/', (req, res) => {
   const categoryKey = String(req.body?.category_key || '').trim();
-  const name = String(req.body?.name || '').trim();
+  const name = capitalizeFirstText(String(req.body?.name || '').trim());
   if (!isValidDocumentCategoryKey(categoryKey)) {
     return res.status(400).json({ error: 'Document category is required' });
   }
@@ -65,7 +66,7 @@ router.post('/', (req, res) => {
 
 router.put('/:id', (req, res) => {
   const categoryKey = String(req.body?.category_key || '').trim();
-  const name = String(req.body?.name || '').trim();
+  const name = capitalizeFirstText(String(req.body?.name || '').trim());
   if (!isValidDocumentCategoryKey(categoryKey)) {
     return res.status(400).json({ error: 'Document category is required' });
   }

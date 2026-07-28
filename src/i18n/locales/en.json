@@ -182,6 +182,7 @@
     "collectedBy": "Collected By",
     "searchPlaceholder": "Search by client, language...",
     "cancelTask": "Cancel Task",
+    "overdue": "Overdue",
     "cancelTaskConfirm": "Cancel this task?",
     "cancelReason": "Cancellation Reason",
     "cancelReasonPlaceholder": "Why is this task being cancelled?",
@@ -366,6 +367,11 @@
     "language": "Language",
     "currency": "DA",
     "refresh": "Refresh"
+    ,"download": "Download"
+    ,"manage": "Manage"
+    ,"ready": "Ready"
+    ,"remove": "Remove"
+    ,"saveFailed": "Save failed"
     ,"add": "Add"
     ,"page": "Page"
     ,"previous": "Previous"

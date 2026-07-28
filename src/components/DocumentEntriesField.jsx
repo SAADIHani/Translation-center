@@ -1,4 +1,5 @@
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 import { DOCUMENT_FILE_ACCEPT } from '../utils/documentTypes';
 
 export default function DocumentEntriesField({
@@ -15,6 +16,7 @@ export default function DocumentEntriesField({
   addLabel = 'Add another document',
   embedded = false,
 }) {
+  const { t } = useTranslation();
   const content = (
     <>
       <div className="card-header" style={{ marginBottom: 14 }}>
@@ -33,20 +35,20 @@ export default function DocumentEntriesField({
           return (
             <div key={`document-entry-${index}`} className="document-entry-row">
               <div className="document-entry-head">
-                <strong>{`Document ${index + 1}`}</strong>
+                <strong>{t('tasks.documentEntryNumber', { index: index + 1, defaultValue: `Document ${index + 1}` })}</strong>
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
                   onClick={() => onRemoveEntry(index)}
                   disabled={disabled || entries.length === 1}
                 >
-                  Remove
+                  {t('tasks.removeDocumentRow', 'Retirer')}
                 </button>
               </div>
 
               <div className="document-entry-grid">
                 <div className="form-group" style={{ margin: 0 }}>
-                  <label className="form-label">Document type</label>
+                  <label className="form-label">{t('tasks.documentTypeLabel', 'Type de document')}</label>
                   <select
                     className="input"
                     value={entry.category_key}
@@ -56,7 +58,7 @@ export default function DocumentEntriesField({
                     })}
                     disabled={disabled}
                   >
-                    <option value="">Choose a type</option>
+                    <option value="">{t('tasks.chooseType', 'Choisir un type')}</option>
                     {categories.map((category) => (
                       <option key={category.key} value={category.key}>{category.label}</option>
                     ))}
@@ -64,7 +66,7 @@ export default function DocumentEntriesField({
                 </div>
 
                 <div className="form-group" style={{ margin: 0 }}>
-                  <label className="form-label">Document name</label>
+                  <label className="form-label">{t('tasks.documentNameLabel', 'Nom du document')}</label>
                   <select
                     className="input"
                     value={entry.document_type_id}
@@ -74,7 +76,9 @@ export default function DocumentEntriesField({
                     disabled={disabled || !entry.category_key}
                   >
                     <option value="">
-                      {entry.category_key ? 'Choose a document' : 'Choose a type first'}
+                      {entry.category_key
+                        ? t('tasks.chooseDocument', 'Choisir un document')
+                        : t('tasks.chooseTypeFirst', 'Choisir d’abord un type')}
                     </option>
                     {documentOptions.map((item) => (
                       <option key={item.id} value={item.id}>{item.name}</option>
@@ -83,7 +87,7 @@ export default function DocumentEntriesField({
                 </div>
 
                 <div className="form-group" style={{ margin: 0 }}>
-                  <label className="form-label">File</label>
+                  <label className="form-label">{t('tasks.fileLabel', 'Fichier')}</label>
                   <input
                     className="input"
                     type="file"
@@ -108,7 +112,7 @@ export default function DocumentEntriesField({
       </div>
 
       <div className="form-hint" style={{ marginTop: 12 }}>
-        One row = one uploaded original document. Choose the type first, then the document name, then the file.
+        {t('tasks.documentEntryHint', 'Une ligne correspond à un document original téléversé. Choisissez d’abord le type, puis le nom du document, puis le fichier.')}
       </div>
       {error ? <div className="form-error" style={{ marginTop: 8 }}>{error}</div> : null}
     </>

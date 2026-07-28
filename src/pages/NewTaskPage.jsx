@@ -19,6 +19,7 @@ import {
   formatDeadlineForStorage,
   getTodayDateInputValue,
 } from '../utils/deadlines';
+import { capitalizeFirst } from '../utils/textFormat';
 
 function isValidAlgerianPhone(value) {
   return /^(0)(5|6|7)\d{8}$/.test(String(value || '').replace(/\s+/g, ''));
@@ -213,12 +214,12 @@ export default function NewTaskPage() {
     try {
       const payload = new FormData();
       payload.append('client_id', form.client_id);
-      payload.append('client_name', form.client_name);
+      payload.append('client_name', capitalizeFirst(form.client_name.trim()));
       payload.append('client_phone', form.client_phone);
       payload.append('client_email', form.client_email);
-      payload.append('brought_by', form.brought_by);
+      payload.append('brought_by', capitalizeFirst(form.brought_by.trim()));
       payload.append('deadline', formatDeadlineForStorage(form.deadline));
-      payload.append('notes', form.notes);
+      payload.append('notes', capitalizeFirst(form.notes.trim()));
       payload.append('total_price', form.total_price);
       payload.append('translation_pairs', JSON.stringify(form.translation_pairs));
       const filledDocumentEntries = getFilledDocumentEntries(documentEntries);
@@ -348,7 +349,7 @@ export default function NewTaskPage() {
                     <div className="form-group">
                       <label className="form-label">{t('tasks.clientName')} *</label>
                       <input
-                        className={`input${errors.client_name ? ' input-error' : ''}`}
+                        className={`input input-capitalize-first${errors.client_name ? ' input-error' : ''}`}
                         disabled={clientFieldsLocked}
                         value={form.client_name}
                         onChange={(event) => setField('client_name', event.target.value)}
@@ -385,7 +386,7 @@ export default function NewTaskPage() {
                     <div className="form-group">
                       <label className="form-label">{t('tasks.broughtBy', 'Person Who Brought the Documents')} *</label>
                       <input
-                        className={`input${errors.brought_by ? ' input-error' : ''}`}
+                        className={`input input-capitalize-first${errors.brought_by ? ' input-error' : ''}`}
                         value={form.brought_by}
                         onChange={(event) => setField('brought_by', event.target.value)}
                         placeholder={t('tasks.broughtByPlaceholder', 'Name of the person who dropped off the documents')}
@@ -411,7 +412,7 @@ export default function NewTaskPage() {
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label className="form-label">{t('tasks.notes')}</label>
                     <textarea
-                      className="input task-form-notes"
+                      className="input input-capitalize-first task-form-notes"
                       rows={5}
                       value={form.notes}
                       onChange={(event) => setField('notes', event.target.value)}
@@ -522,7 +523,7 @@ export default function NewTaskPage() {
                   <div style={{ display: 'grid', gap: 10 }}>
                     <div className="data-panel">
                       <div className="hero-meta-label">{t('nav.clients', 'Clients')}</div>
-                      <div className="hero-meta-value" style={{ fontSize: 16 }}>{form.client_name || '—'}</div>
+                      <div className="hero-meta-value" style={{ fontSize: 16 }}>{capitalizeFirst(form.client_name) || '—'}</div>
                     </div>
                     <div className="data-panel">
                       <div className="hero-meta-label">{t('tasks.translationPairs', 'Translation Pairs')}</div>

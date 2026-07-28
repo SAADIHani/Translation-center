@@ -9,6 +9,7 @@ import DateRangeFilter from '../components/DateRangeFilter';
 import PaginationControls from '../components/PaginationControls';
 import { getPresetRange, isWithinDateRange, paginate } from '../utils/dateFilters';
 import { summarizeTranslationPairs } from '../utils/translationPairs';
+import { capitalizeFirst } from '../utils/textFormat';
 
 export default function ValidationQueuePage() {
   const { t } = useTranslation();
@@ -169,17 +170,17 @@ function TaskQueueCard({ task, isOverdue, isMine, claiming, onClaim, onOpen, t }
             <span style={{ fontSize: 12, color: 'var(--text-3)', fontFamily: 'monospace' }}>
               #{String(task.id).padStart(4, '0')}
             </span>
-            <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{task.client_name}</span>
+            <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{capitalizeFirst(task.client_name)}</span>
             {isOverdue && (
               <span style={{ background: 'var(--red)', color: '#fff', borderRadius: 4, padding: '1px 6px', fontSize: 10, fontWeight: 700 }}>
-                ⚠ OVERDUE
+                ⚠ {t('tasks.overdue', 'Overdue')}
               </span>
             )}
           </div>
           <div style={{ display: 'flex', gap: 16, fontSize: 12, color: 'var(--text-3)' }}>
             <span>{summarizeTranslationPairs(task)}</span>
             <span>🕐 {new Date(task.deadline).toLocaleDateString()}</span>
-            {task.assigned_to_name && <span>👤 {task.assigned_to_name}</span>}
+            {task.assigned_to_name && <span>👤 {capitalizeFirst(task.assigned_to_name)}</span>}
           </div>
         </div>
 

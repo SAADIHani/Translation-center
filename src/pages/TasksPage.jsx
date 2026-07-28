@@ -9,6 +9,7 @@ import DateRangeFilter from '../components/DateRangeFilter';
 import PaginationControls from '../components/PaginationControls';
 import { getPresetRange, isWithinDateRange, paginate } from '../utils/dateFilters';
 import { summarizeTranslationPairs } from '../utils/translationPairs';
+import { capitalizeFirst } from '../utils/textFormat';
 
 // Tabs visible per role
 const ADMIN_STATUSES      = ['all','received','advance_paid','assigned','in_progress','in_review','validating','validated','completed','returned','cancelled'];
@@ -325,10 +326,10 @@ export default function TasksPage() {
                     <tr key={task.id} style={{ cursor: 'pointer' }} onClick={() => navigate(`/tasks/${task.id}`)}>
                       <td className="text-sm text-muted">#{String(task.id).padStart(4,'0')}</td>
                       <td>
-                        <div className="font-bold">{task.client_name}</div>
+                        <div className="font-bold">{capitalizeFirst(task.client_name)}</div>
                         {isOverdue(task) && (
                           <div style={{ fontSize: 10, color: 'var(--red)', fontWeight: 700, marginTop: 2 }}>
-                            ⚠ OVERDUE
+                            ⚠ {t('tasks.overdue', 'Overdue')}
                           </div>
                         )}
                       </td>
