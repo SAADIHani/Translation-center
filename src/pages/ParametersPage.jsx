@@ -56,6 +56,9 @@ export default function ParametersPage() {
   );
   const canEditServerConfig = !window.electronAPI || clientInstallMode;
   const showActivationCard = activationLoaded && !activationInfo.isActivated;
+  const documentCatalogEntriesLabel = documentCatalog.items.length === 1
+    ? t('parameters.documentCatalogEntriesOne', '1 document')
+    : t('parameters.documentCatalogEntriesMany', { count: documentCatalog.items.length, defaultValue: '{{count}} documents' });
 
   useEffect(() => {
     let cancelled = false;
@@ -513,7 +516,7 @@ export default function ParametersPage() {
 
               <div className="parameters-overview-item">
                 <span>{t('parameters.documentCatalogTitle', 'Document Catalog')}</span>
-                <strong>{documentCatalog.items.length} {t('parameters.documentCatalogEntries', 'Documents')}</strong>
+                <strong>{documentCatalogEntriesLabel}</strong>
                 <p>{t('parameters.quickOverviewCatalogHint', 'Manage shared task document names from one focused workspace.')}</p>
               </div>
 

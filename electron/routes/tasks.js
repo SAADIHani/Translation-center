@@ -158,6 +158,28 @@ function buildTranslationFilePayload({ absPath, filePath, fileName, uploadedAt }
   };
 }
 
+function buildTaskFilePayload(file) {
+  const absPath = file?.file_path ? getDataAbsolutePath(file.file_path) : '';
+  if (!absPath || !fs.existsSync(absPath)) {
+    return {
+      ...file,
+      file_exists: false,
+      file_hash: null,
+      file_size: 0,
+      file_modified_at: null,
+    };
+  }
+
+  const stats = fs.statSync(absPath);
+  return {
+    ...file,
+    file_exists: true,
+    file_hash: computeFileHash(absPath),
+    file_size: stats.size,
+    file_modified_at: stats.mtime.toISOString(),
+  };
+}
+
 function taskSelectSql(extraWhere = '') {
   return `
     SELECT t.*,
@@ -336,7 +358,8 @@ router.get('/:id', (req, res) => {
   if (!rawTask) return res.status(404).json({ error: 'Not found' });
   const task = attachTranslationPairs(db, [rawTask])[0];
 
-  const files = db.prepare('SELECT * FROM task_files WHERE task_id=? ORDER BY file_type ASC, uploaded_at ASC, id ASC').all(task.id);
+  const files = db.prepare('SELECT * FROM task_files WHERE task_id=? ORDER BY file_type ASC, uploaded_at ASC, id ASC').all(task.id)
+    .map(buildTaskFilePayload);
   const payments = db.prepare(`
     SELECT p.*, u.name as confirmed_by_name
     FROM payments p
@@ -388,7 +411,7 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
     const db = getDb();
     const translationPairs = parseTranslationPairs(translation_pairs);
     const normalizedBroughtBy = capitalizeFirstText(String(brought_by || '').trim());
-    const normalizedNotes = capitalizeFirstText(String(notes || '').trim());
+    const normalizedNotes = String(notes || '').trim();
     const client = upsertClient(db, {
       id: client_id || null,
       full_name: client_name,
@@ -397,14 +420,43 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
     });
     const now = new Date().toISOString();
     const firstPair = translationPairs[0];
+    const completionRecipientType = String(req.body?.completion_recipient_type || '').trim();
+    const completionRecipientName = capitalizeFirstText(String(req.body?.completion_recipient_name || '').trim());
+    const completionDeliveryCompanyId = req.body?.completion_delivery_company_id
+      ? Number(req.body.completion_delivery_company_id)
+      : null;
+    let savedCompletionRecipientType = null;
+    let savedCompletionRecipientName = null;
+    let savedCompletionDeliveryCompanyId = null;
+
+    if (completionRecipientType) {
+      if (!['client', 'delivery_company'].includes(completionRecipientType)) {
+        return res.status(400).json({ error: 'Recipient type is invalid' });
+      }
+
+      if (completionRecipientType === 'delivery_company') {
+        const deliveryCompany = completionDeliveryCompanyId
+          ? db.prepare('SELECT * FROM delivery_companies WHERE id=?').get(completionDeliveryCompanyId)
+          : null;
+        if (!deliveryCompany) {
+          return res.status(400).json({ error: 'Delivery company is required' });
+        }
+        savedCompletionRecipientType = 'delivery_company';
+        savedCompletionDeliveryCompanyId = completionDeliveryCompanyId;
+      } else {
+        savedCompletionRecipientType = 'client';
+        savedCompletionRecipientName = completionRecipientName || client.full_name;
+      }
+    }
 
     const result = db.prepare(`
       INSERT INTO tasks (
         client_name, client_id, client_phone, client_email,
         source_language, target_language, deadline, brought_by, notes,
-        total_price, advance_amount, status, created_by, created_at, updated_at
+        total_price, advance_amount, status, created_by, created_at, updated_at,
+        completion_recipient_type, completion_recipient_name, completion_delivery_company_id
       )
-      VALUES (?,?,?,?,?,?,?,?,?,?,0,'received',?,?,?)
+      VALUES (?,?,?,?,?,?,?,?,?,?,0,'received',?,?,?,?,?,?)
     `).run(
       client.full_name,
       client.id,
@@ -419,6 +471,9 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
       req.user.id,
       now,
       now,
+      savedCompletionRecipientType,
+      savedCompletionRecipientName,
+      savedCompletionDeliveryCompanyId,
     );
 
     const taskId = result.lastInsertRowid;
@@ -491,7 +546,7 @@ router.put('/:id', (req, res) => {
 
     const translationPairs = parseTranslationPairs(translation_pairs);
     const normalizedBroughtBy = capitalizeFirstText(String(brought_by || '').trim());
-    const normalizedNotes = capitalizeFirstText(String(notes || '').trim());
+    const normalizedNotes = String(notes || '').trim();
     const client = upsertClient(db, {
       id: client_id || task.client_id || null,
       full_name: client_name,

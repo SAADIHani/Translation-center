@@ -83,6 +83,9 @@ export default function DashboardPage() {
     count: v,
     color: STATUS_COLORS[k],
   })) : [];
+  const overdueAlertLabel = overdueCount === 1
+    ? t('dashboard.overdueAlertOne', '1 overdue task')
+    : t('dashboard.overdueAlertMany', { count: overdueCount, defaultValue: '{{count}} overdue tasks' });
 
   return (
     <>
@@ -106,7 +109,7 @@ export default function DashboardPage() {
         {overdueCount > 0 && (
           <div className="alert-banner">
             <div className="overdue-dot" />
-            {overdueCount} {t('dashboard.overdueAlert')} - {t('alerts.overdue')}
+            {overdueAlertLabel} - {t('alerts.overdue')}
             <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={openOverdueTasks}>
               {t('tasks.openOverdueList')}
             </button>

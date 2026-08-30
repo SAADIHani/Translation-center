@@ -29,6 +29,8 @@ function ClientModal({ client, onClose, onSave }) {
     full_name: client?.full_name || '',
     phone: client?.phone || '',
     email: client?.email || '',
+    is_blacklisted: Boolean(client?.is_blacklisted),
+    blacklist_note: client?.blacklist_note || '',
   });
 
   function handleSubmit(event) {
@@ -70,6 +72,34 @@ function ClientModal({ client, onClose, onSave }) {
                 onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))}
               />
             </div>
+            <div style={{ display: 'grid', gap: 10 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, fontWeight: 700, color: 'var(--text-1)' }}>
+                <input
+                  type="checkbox"
+                  checked={form.is_blacklisted}
+                  onChange={(event) => setForm((current) => ({
+                    ...current,
+                    is_blacklisted: event.target.checked,
+                    blacklist_note: event.target.checked ? current.blacklist_note : '',
+                  }))}
+                />
+                <span>{t('clients.blacklistToggle', 'Blocked client')}</span>
+              </label>
+              <div className="form-hint">{t('clients.blacklistHint', 'This client will be flagged automatically during future task intake.')}</div>
+              {form.is_blacklisted ? (
+                <div>
+                  <label className="form-label">{t('clients.blacklistReason', 'Block reason')}</label>
+                  <textarea
+                    className="input input-capitalize-first"
+                    rows={3}
+                    value={form.blacklist_note}
+                    onChange={(event) => setForm((current) => ({ ...current, blacklist_note: event.target.value }))}
+                    placeholder={t('clients.blacklistReasonPlaceholder', 'Unpaid balance, abusive behavior, fraudulent documents...')}
+                    style={{ resize: 'vertical' }}
+                  />
+                </div>
+              ) : null}
+            </div>
           </div>
           <div className="modal-footer">
             <button type="button" className="btn btn-ghost" onClick={onClose}>{t('common.cancel')}</button>
@@ -90,6 +120,7 @@ export default function ClientsPage() {
   const [selectedClient, setSelectedClient] = useState(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [modalClient, setModalClient] = useState(undefined);
 
   async function loadClients(nextSelectedId) {
@@ -211,17 +242,52 @@ export default function ClientsPage() {
 
   const filteredClients = useMemo(() => {
     const query = search.trim().toLowerCase();
-    if (!query) return clients;
-    return clients.filter((client) =>
-      (client.full_name || '').toLowerCase().includes(query) ||
-      (client.phone || '').toLowerCase().includes(query) ||
-      (client.email || '').toLowerCase().includes(query),
-    );
-  }, [clients, search]);
+    return clients.filter((client) => {
+      const matchesStatus = statusFilter !== 'blocked' || Boolean(client.is_blacklisted);
+      const matchesQuery = !query
+        || (client.full_name || '').toLowerCase().includes(query)
+        || (client.phone || '').toLowerCase().includes(query)
+        || (client.email || '').toLowerCase().includes(query)
+        || (client.blacklist_note || '').toLowerCase().includes(query);
+      return matchesStatus && matchesQuery;
+    });
+  }, [clients, search, statusFilter]);
+
+  useEffect(() => {
+    if (loading) return undefined;
+
+    const selectedVisible = filteredClients.some((client) => String(client.id) === String(selectedId));
+    if (selectedVisible) return undefined;
+
+    const nextSelectedId = filteredClients[0]?.id || null;
+    if (!nextSelectedId) {
+      setSelectedId(null);
+      setSelectedClient(null);
+      return undefined;
+    }
+
+    let cancelled = false;
+    setSelectedId(nextSelectedId);
+    api.getClient(nextSelectedId)
+      .then((detail) => {
+        if (!cancelled) setSelectedClient(detail);
+      })
+      .catch((error) => {
+        if (!cancelled) addToast(error.message, 'error');
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [addToast, filteredClients, loading, selectedId]);
+
   const sharedTranslationTask = useMemo(
     () => getSharedTranslationTask(selectedClient?.tasks || []),
     [selectedClient],
   );
+  const clientRecordsLabel = filteredClients.length === 1
+    ? t('clients.recordsOne', '1 record')
+    : t('clients.recordsMany', { count: filteredClients.length, defaultValue: '{{count}} records' });
 
   return (
     <>
@@ -236,6 +302,16 @@ export default function ClientsPage() {
               onChange={(event) => setSearch(event.target.value)}
             />
           </div>
+          <select
+            className="input"
+            style={{ width: 180 }}
+            aria-label={t('clients.filterStatus', 'Filter clients')}
+            value={statusFilter}
+            onChange={(event) => setStatusFilter(event.target.value)}
+          >
+            <option value="all">{t('clients.filterAll', 'All clients')}</option>
+            <option value="blocked">{t('clients.filterBlocked', 'Blocked only')}</option>
+          </select>
           <button className="btn btn-primary" onClick={() => setModalClient(null)}>
             + {t('clients.create', 'Create Client')}
           </button>
@@ -248,7 +324,7 @@ export default function ClientsPage() {
             <div className="card-header" style={{ padding: '18px 18px 12px' }}>
               <div>
                 <div className="card-title">{t('clients.directory', 'Client Directory')}</div>
-                <div className="card-subtitle">{filteredClients.length} {t('clients.records', 'records')}</div>
+                <div className="card-subtitle">{clientRecordsLabel}</div>
               </div>
             </div>
 
@@ -266,10 +342,17 @@ export default function ClientsPage() {
                     onClick={() => selectClient(client.id)}
                   >
                     <div>
-                      <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{client.full_name}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{client.full_name}</div>
+                        {client.is_blacklisted ? (
+                          <span className="badge badge-returned">{t('clients.blacklistedShort', 'Blocked')}</span>
+                        ) : null}
+                      </div>
                       <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 4 }}>{client.phone || t('common.notAvailable', 'No phone')}</div>
                     </div>
-                    <span className="badge badge-assigned">{client.tasks_count || 0}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                      <span className="badge badge-assigned">{client.tasks_count || 0}</span>
+                    </div>
                   </button>
                 ))
               )}
@@ -286,7 +369,12 @@ export default function ClientsPage() {
                 <div className="card">
                   <div className="card-header">
                     <div>
-                      <div className="card-title">{selectedClient.full_name}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        <div className="card-title">{selectedClient.full_name}</div>
+                        {selectedClient.is_blacklisted ? (
+                          <span className="badge badge-returned">{t('clients.blacklisted', 'Blocked Client')}</span>
+                        ) : null}
+                      </div>
                       <div className="card-subtitle">{t('clients.createdAt', 'Created')} {new Date(selectedClient.created_at).toLocaleDateString()}</div>
                     </div>
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -309,6 +397,16 @@ export default function ClientsPage() {
                       </button>
                     </div>
                   </div>
+
+                  {selectedClient.is_blacklisted ? (
+                    <div className="alert-banner">
+                      <span aria-hidden="true">⛔</span>
+                      <span>
+                        {t('clients.blacklistWarning', 'This client is on the blacklist.')}
+                        {selectedClient.blacklist_note ? ` ${t('clients.blacklistReasonInline', { reason: selectedClient.blacklist_note, defaultValue: `Reason: ${selectedClient.blacklist_note}` })}` : ''}
+                      </span>
+                    </div>
+                  ) : null}
 
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 14 }}>
                     <div className="data-panel">

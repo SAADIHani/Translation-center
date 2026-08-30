@@ -28,6 +28,11 @@ function formatSyncTime(value) {
   return value.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
+function parseTimeMs(value) {
+  const time = Date.parse(String(value || ''));
+  return Number.isFinite(time) ? time : 0;
+}
+
 async function triggerBrowserDownload(response, fileName) {
   const blob = await response.blob();
   triggerBlobDownload(blob, fileName);
@@ -118,6 +123,37 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     return result?.ok && result?.exists ? result : null;
   }, [isElectron]);
 
+  const updateLocalFileMeta = useCallback(async ({
+    workspaceId,
+    workspaceName,
+    fileName,
+    serverHash,
+    syncedHash,
+    serverUploadedAt,
+    source,
+  }) => {
+    if (!isElectron || !window.electronAPI?.updateClientFileMeta) return null;
+
+    const result = await window.electronAPI.updateClientFileMeta({
+      taskId: workspaceId,
+      workspaceName,
+      fileName,
+      meta: {
+        serverHash: serverHash || syncedHash || null,
+        syncedHash: syncedHash || serverHash || null,
+        serverUploadedAt: serverUploadedAt || null,
+        lastSyncedAt: new Date().toISOString(),
+        source: source || 'unknown',
+      },
+    });
+
+    if (!result?.ok) {
+      throw new Error(result?.error || 'Could not update local file metadata');
+    }
+
+    return result.meta || null;
+  }, [isElectron]);
+
   const cacheServerFile = useCallback(async (file, options = {}) => {
     if (!file?.file_path) throw new Error('No file is available from the server');
 
@@ -133,17 +169,89 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     });
   }, [saveClientBytes, task.id]);
 
-  const getOrCreateLocalServerFile = useCallback(async (file, options = {}) => {
+  const refreshServerFileCache = useCallback(async (file, options = {}) => {
     const workspaceId = options.workspaceId ?? task.id;
     const workspaceName = options.workspaceName;
     const fileName = options.fileName ?? file?.file_name;
-    const existingLocalFile = await getLocalClientFile({ workspaceId, workspaceName, fileName });
-    if (existingLocalFile) {
-      return { ...existingLocalFile, source: 'local-cache' };
-    }
     const downloaded = await cacheServerFile(file, { workspaceId, workspaceName, fileName });
-    return { ...downloaded, source: 'server-download' };
-  }, [cacheServerFile, getLocalClientFile, task.id]);
+    await updateLocalFileMeta({
+      workspaceId,
+      workspaceName,
+      fileName,
+      serverHash: file?.file_hash || downloaded.hash || null,
+      syncedHash: downloaded.hash || file?.file_hash || null,
+      serverUploadedAt: file?.file_modified_at || file?.uploaded_at || null,
+      source: 'server-download',
+    });
+    return {
+      ...downloaded,
+      source: 'server-download',
+    };
+  }, [cacheServerFile, task.id, updateLocalFileMeta]);
+
+  const ensureFreshLocalServerFile = useCallback(async (file, options = {}) => {
+    const workspaceId = options.workspaceId ?? task.id;
+    const workspaceName = options.workspaceName;
+    const fileName = options.fileName ?? file?.file_name;
+    const serverHash = file?.file_hash || null;
+    const serverUploadedAt = file?.file_modified_at || file?.uploaded_at || null;
+
+    const existingLocalFile = await getLocalClientFile({ workspaceId, workspaceName, fileName });
+    if (!existingLocalFile) {
+      return refreshServerFileCache(file, { workspaceId, workspaceName, fileName });
+    }
+
+    const localHash = existingLocalFile.hash || null;
+    const meta = existingLocalFile.meta || {};
+    const lastKnownServerHash = meta.serverHash || meta.syncedHash || null;
+    const localDirty = Boolean(localHash && lastKnownServerHash && localHash !== lastKnownServerHash);
+    const serverChanged = Boolean(serverHash && lastKnownServerHash && serverHash !== lastKnownServerHash);
+    const localMatchesServer = Boolean(localHash && serverHash && localHash === serverHash);
+    const localLooksNewerThanServer = Boolean(localHash && serverHash && localHash !== serverHash)
+      && existingLocalFile.mtimeMs > parseTimeMs(serverUploadedAt) + 2000;
+
+    if (localMatchesServer) {
+      await updateLocalFileMeta({
+        workspaceId,
+        workspaceName,
+        fileName,
+        serverHash,
+        syncedHash: localHash,
+        serverUploadedAt,
+        source: 'local-cache-current',
+      });
+      return {
+        ...existingLocalFile,
+        source: 'local-cache-current',
+      };
+    }
+
+    if ((localDirty && !serverChanged) || localLooksNewerThanServer) {
+      return {
+        ...existingLocalFile,
+        source: 'local-cache-newer',
+      };
+    }
+
+    if (localHash && serverHash && localHash !== serverHash && window.electronAPI?.backupClientFile) {
+      const backup = await window.electronAPI.backupClientFile({
+        absPath: existingLocalFile.absPath,
+        reason: localDirty ? 'unsynced-local' : 'stale-local',
+      });
+      if (!backup?.ok) {
+        throw new Error(backup?.error || 'Could not create a safety backup of the local file');
+      }
+      addToast(
+        t(
+          'editor.originalBackupCreatedNotice',
+          'A stale local copy was backed up before the newest server file was restored.',
+        ),
+        'success',
+      );
+    }
+
+    return refreshServerFileCache(file, { workspaceId, workspaceName, fileName });
+  }, [addToast, getLocalClientFile, refreshServerFileCache, task.id, t, updateLocalFileMeta]);
 
   const startWatching = useCallback(async ({
     watchKey,
@@ -262,23 +370,37 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
       const result = await window.electronAPI.openInWord(localCopy.absPath);
       if (result?.error) throw new Error(result.error);
 
-      addToast(t('editor.translationOpened', 'Translation file opened'), 'success');
       await onRefresh();
-      await startWatching({
-        watchKey: translationWatchKey,
-        absPath: localCopy.absPath,
-        fileName: localCopy.fileName || prepared.fileName || `${task.client_name || 'translation'}.docx`,
-        onSync: async () => syncLocalTranslationCopy(
-          localCopy.absPath,
-          localCopy.fileName || prepared.fileName || `${task.client_name || 'translation'}.docx`,
-          { refreshTask: true },
-        ),
-        onWatching: () => setTranslationStatus('watching'),
-        onSynced: (syncedAt) => {
-          setTranslationLastSaved(syncedAt);
-          addToast(t('editor.translationSynced', 'Translation file synced to the server'), 'success');
-        },
-      });
+      try {
+        await startWatching({
+          watchKey: translationWatchKey,
+          absPath: localCopy.absPath,
+          fileName: localCopy.fileName || prepared.fileName || `${task.client_name || 'translation'}.docx`,
+          onSync: async () => syncLocalTranslationCopy(
+            localCopy.absPath,
+            localCopy.fileName || prepared.fileName || `${task.client_name || 'translation'}.docx`,
+            { refreshTask: true },
+          ),
+          onWatching: () => setTranslationStatus('watching'),
+          onSynced: (syncedAt) => {
+            setTranslationLastSaved(syncedAt);
+            addToast(t('editor.translationSynced', 'Translation file synced to the server'), 'success');
+          },
+        });
+        addToast(t('editor.translationOpened', 'Translation file opened'), 'success');
+      } catch (watchError) {
+        debugLog('warn', 'editor:file-watch-unavailable', {
+          taskId: task.id,
+          error: serializeError(watchError),
+        });
+        setTranslationStatus('idle');
+        addToast(
+          import.meta.env.PROD
+            ? t('editor.liveSyncUnavailable', 'The file opened, but live sync is unavailable right now. Use Refresh to get the latest updates.')
+            : watchError.message,
+          import.meta.env.PROD ? 'warning' : 'error',
+        );
+      }
     } catch (err) {
       debugLog('error', 'editor:open-translation:error', {
         error: serializeError(err),
@@ -299,7 +421,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
       return;
     }
     try {
-      const localCopy = await getOrCreateLocalServerFile(file);
+      const localCopy = await ensureFreshLocalServerFile(file);
       const result = await window.electronAPI.openInWord(localCopy.absPath);
       if (result?.error) throw new Error(result.error);
     } catch (err) {
@@ -563,14 +685,17 @@ export default function EditorPage() {
 
   const [task, setTask]       = useState(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [submittingReview, setSubmittingReview] = useState(false);
 
   const fetchTask = useCallback(async () => {
     try {
       const data = await api.getTask(id);
       setTask(data);
+      return data;
     } catch {
       navigate('/tasks');
+      return null;
     } finally {
       setLoading(false);
     }
@@ -588,6 +713,20 @@ export default function EditorPage() {
       addToast(error.message, 'error');
     } finally {
       setSubmittingReview(false);
+    }
+  }
+
+  async function handleRefresh() {
+    setRefreshing(true);
+    try {
+      const refreshedTask = await fetchTask();
+      if (refreshedTask) {
+        addToast(t('editor.workspaceRefreshed', 'Workspace refreshed with the latest task and file data'), 'success');
+      }
+    } catch (error) {
+      addToast(error.message || t('common.loadError'), 'error');
+    } finally {
+      setRefreshing(false);
     }
   }
 
@@ -622,6 +761,13 @@ export default function EditorPage() {
         </div>
 
         <div className="topbar-actions">
+          <button
+            className="btn btn-ghost btn-sm"
+            onClick={handleRefresh}
+            disabled={refreshing}
+          >
+            ↻ {refreshing ? t('common.loading') : t('common.refresh')}
+          </button>
           {(isAssignedWorker && task.status === 'in_progress') || canAdminSubmit ? (
             <button
               className="btn btn-primary btn-submit-review"

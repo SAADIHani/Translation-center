@@ -33,6 +33,7 @@ async function request(method, path, body, isFormData = false) {
     method,
     headers,
     body: body ? (isFormData ? body : JSON.stringify(body)) : undefined,
+    cache: 'no-store',
   });
 
   if (!res.ok) {
@@ -188,7 +189,7 @@ export async function apiFetch(path, options = {}) {
     url,
     method: options.method || 'GET',
   });
-  return fetch(url, { ...options, headers });
+  return fetch(url, { ...options, headers, cache: options.cache ?? 'no-store' });
 }
 
 // Health check that does not require auth or install secret. Used by the

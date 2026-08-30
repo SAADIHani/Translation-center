@@ -314,6 +314,8 @@ async function initDb() {
       full_name TEXT NOT NULL,
       phone TEXT,
       email TEXT,
+      is_blacklisted INTEGER DEFAULT 0,
+      blacklist_note TEXT,
       master_document_path TEXT,
       created_at TEXT DEFAULT (datetime('now')),
       updated_at TEXT DEFAULT (datetime('now'))
@@ -513,6 +515,8 @@ function runMigrations(db) {
     "ALTER TABLE task_files ADD COLUMN document_type_name TEXT",
     "ALTER TABLE task_files ADD COLUMN document_type_category_key TEXT",
     "ALTER TABLE task_files ADD COLUMN document_type_category_label TEXT",
+    "ALTER TABLE clients ADD COLUMN is_blacklisted INTEGER DEFAULT 0",
+    "ALTER TABLE clients ADD COLUMN blacklist_note TEXT",
   ];
   for (const sql of migrations) {
     try { db.exec(sql); } catch (_) { /* column already exists — ignore */ }
@@ -524,6 +528,8 @@ function runMigrations(db) {
       full_name TEXT NOT NULL,
       phone TEXT,
       email TEXT,
+      is_blacklisted INTEGER DEFAULT 0,
+      blacklist_note TEXT,
       master_document_path TEXT,
       created_at TEXT DEFAULT (datetime('now')),
       updated_at TEXT DEFAULT (datetime('now'))

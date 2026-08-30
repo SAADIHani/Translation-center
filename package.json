@@ -5,7 +5,8 @@
   "main": "electron/main.js",
   "scripts": {
     "ensure:electron": "node scripts/ensure-electron-runtime.js",
-    "dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && nodemon --watch electron --ext js --exec \\\"node scripts/run-electron.js\\\" .\"",
+    "sign:electron": "node scripts/sign-electron-runtime.js",
+    "dev": "npm run ensure:electron && npm run sign:electron && concurrently --kill-others-on-fail \"vite\" \"wait-on http://localhost:5173 && nodemon --watch electron --ext js --exec \\\"node scripts/run-electron.js\\\" .\"",
     "dev:trial-expired": "node scripts/run-with-activation-test-mode.js expired npm run dev",
     "build": "vite build && node scripts/build-win.js",
     "build:win": "vite build && node scripts/build-win.js",
@@ -17,9 +18,9 @@
     "service:uninstall": "node service/uninstall-service.js",
     "service:show-secret": "node service/show-secret.js",
     "preview": "vite preview",
-    "electron": "node scripts/run-electron.js .",
+    "electron": "npm run ensure:electron && npm run sign:electron && node scripts/run-electron.js .",
     "server": "node electron/server.js",
-    "postinstall": "npm run ensure:electron && electron-rebuild -f -w better-sqlite3"
+    "postinstall": "npm run ensure:electron && npm run sign:electron && electron-rebuild -f -w better-sqlite3"
   },
   "keywords": [],
   "author": "Tradexa",

@@ -1,6 +1,10 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { DOCUMENT_FILE_ACCEPT } from '../utils/documentTypes';
+import {
+  DOCUMENT_FILE_ACCEPT,
+  getDocumentEntryFiles,
+  getDocumentEntryQuantity,
+} from '../utils/documentTypes';
 
 export default function DocumentEntriesField({
   title,
@@ -32,6 +36,8 @@ export default function DocumentEntriesField({
       <div className="document-entry-stack">
         {entries.map((entry, index) => {
           const documentOptions = itemsByCategory.get(entry.category_key) || [];
+          const selectedFiles = getDocumentEntryFiles(entry);
+          const quantity = getDocumentEntryQuantity(entry) || 1;
           return (
             <div key={`document-entry-${index}`} className="document-entry-row">
               <div className="document-entry-head">
@@ -87,23 +93,55 @@ export default function DocumentEntriesField({
                 </div>
 
                 <div className="form-group" style={{ margin: 0 }}>
-                  <label className="form-label">{t('tasks.fileLabel', 'Fichier')}</label>
+                  <label className="form-label">{t('tasks.documentQuantityLabel', 'Nombre')}</label>
                   <input
+                    className="input"
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={quantity}
+                    onChange={(event) => onChangeEntry(index, {
+                      quantity: event.target.value,
+                      files: [],
+                    })}
+                    disabled={disabled}
+                  />
+                </div>
+
+                <div className="form-group" style={{ margin: 0 }}>
+                  <label className="form-label">
+                    {quantity > 1 ? t('tasks.filesLabel', 'Fichiers') : t('tasks.fileLabel', 'Fichier')}
+                  </label>
+                  <input
+                    key={`document-entry-file-${index}-${quantity}`}
                     className="input"
                     type="file"
                     accept={DOCUMENT_FILE_ACCEPT}
+                    multiple={quantity > 1}
                     disabled={disabled}
                     onChange={(event) => onChangeEntry(index, {
-                      file: event.target.files?.[0] || null,
+                      files: Array.from(event.target.files || []),
                     })}
                   />
+                  {quantity > 1 ? (
+                    <div className="form-hint" style={{ marginTop: 6 }}>
+                      {t('tasks.documentMultiFileHint', { count: quantity, defaultValue: `Select ${quantity} files for this document` })}
+                    </div>
+                  ) : null}
                 </div>
               </div>
 
-              {entry.file ? (
-                <div className="document-entry-file">
-                  <span>{entry.file.name}</span>
-                  <span>{`${(entry.file.size / 1024).toFixed(1)} KB`}</span>
+              {selectedFiles.length > 0 ? (
+                <div className="document-entry-files">
+                  {selectedFiles.map((file, fileIndex) => (
+                    <div
+                      key={`${file.name}-${file.size}-${file.lastModified || fileIndex}`}
+                      className="document-entry-file"
+                    >
+                      <span>{file.name}</span>
+                      <span>{`${(file.size / 1024).toFixed(1)} KB`}</span>
+                    </div>
+                  ))}
                 </div>
               ) : null}
             </div>
@@ -112,7 +150,7 @@ export default function DocumentEntriesField({
       </div>
 
       <div className="form-hint" style={{ marginTop: 12 }}>
-        {t('tasks.documentEntryHint', 'Une ligne correspond à un document original téléversé. Choisissez d’abord le type, puis le nom du document, puis le fichier.')}
+        {t('tasks.documentEntryHint', 'Each row can represent one document type with a quantity. When the quantity is greater than 1, select the same number of files.')}
       </div>
       {error ? <div className="form-error" style={{ marginTop: 8 }}>{error}</div> : null}
     </>

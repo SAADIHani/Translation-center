@@ -14,7 +14,9 @@ import {
 import {
   buildDocumentTypeGroups,
   createEmptyDocumentEntry,
+  getExpandedDocumentUploadEntries,
   getFilledDocumentEntries,
+  hasDocumentEntryFileCountMismatch,
   hasPartialDocumentEntry,
 } from '../utils/documentTypes';
 import {
@@ -69,6 +71,7 @@ export default function TaskDetailPage() {
   const [showCompleteModal, setShowCompleteModal] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [showAssignModal, setShowAssignModal] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
   const [deliveryCompanies, setDeliveryCompanies] = useState([]);
@@ -95,11 +98,17 @@ export default function TaskDetailPage() {
     [sortedClients, editForm.client_id],
   );
 
-  const fetchTask = useCallback(() => {
-    api.getTask(id)
-      .then(setTask)
-      .catch(() => navigate('/tasks'))
-      .finally(() => setLoading(false));
+  const fetchTask = useCallback(async () => {
+    try {
+      const data = await api.getTask(id);
+      setTask(data);
+      return data;
+    } catch {
+      navigate('/tasks');
+      return null;
+    } finally {
+      setLoading(false);
+    }
   }, [id, navigate]);
 
   useEffect(() => {
@@ -124,9 +133,9 @@ export default function TaskDetailPage() {
   useEffect(() => {
     if (!task) return;
     setCompletionForm({
-      recipient_type: 'client',
-      recipient_name: task.client_name || '',
-      delivery_company_id: '',
+      recipient_type: task.completion_recipient_type || 'client',
+      recipient_name: task.completion_recipient_name || task.client_name || '',
+      delivery_company_id: task.completion_delivery_company_id ? String(task.completion_delivery_company_id) : '',
     });
   }, [task]);
 
@@ -145,7 +154,7 @@ export default function TaskDetailPage() {
     try {
       await fn();
       addToast(successMsg, 'success');
-      fetchTask();
+      await fetchTask();
       return true;
     } catch (err) {
       addToast(err.message, 'error');
@@ -406,7 +415,7 @@ export default function TaskDetailPage() {
       ...editForm,
       client_name: capitalizeFirst(editForm.client_name.trim()),
       brought_by: capitalizeFirst(editForm.brought_by.trim()),
-      notes: capitalizeFirst(editForm.notes.trim()),
+      notes: editForm.notes.trim(),
       deadline: formatDeadlineForStorage(editForm.deadline),
     }), t('tasks.taskUpdated'));
     if (ok) setShowEditModal(false);
@@ -490,7 +499,17 @@ export default function TaskDetailPage() {
       return;
     }
     if (originalDocumentEntries.some((entry) => hasPartialDocumentEntry(entry))) {
-      addToast(t('tasks.documentEntriesIncomplete', 'Each document row needs a type, a document name, and a file'), 'error');
+      addToast(t('tasks.documentEntriesIncomplete', 'Each document row needs a type, a document name, a quantity, and at least one file'), 'error');
+      return;
+    }
+    if (originalDocumentEntries.some((entry) => hasDocumentEntryFileCountMismatch(entry))) {
+      addToast(t('tasks.documentEntriesCountMismatch', 'The number of selected files must match the quantity for each document'), 'error');
+      return;
+    }
+
+    const expandedEntries = getExpandedDocumentUploadEntries(originalDocumentEntries);
+    if (expandedEntries.length > 20) {
+      addToast(t('tasks.documentEntriesTooManyFiles', 'You can upload up to 20 original documents at once'), 'error');
       return;
     }
 
@@ -498,19 +517,33 @@ export default function TaskDetailPage() {
     try {
       const payload = new FormData();
       payload.append('document_entries', JSON.stringify(
-        filledEntries.map((entry) => ({
+        expandedEntries.map((entry) => ({
           document_type_id: Number(entry.document_type_id),
         })),
       ));
-      filledEntries.forEach((entry) => payload.append('files', entry.file));
+      expandedEntries.forEach((entry) => payload.append('files', entry.file));
       await api.uploadOriginals(id, payload);
       addToast(t('tasks.originalsUploaded', 'Original documents uploaded'), 'success');
       setOriginalDocumentEntries([createEmptyDocumentEntry()]);
-      fetchTask();
+      await fetchTask();
     } catch (error) {
       addToast(error.message, 'error');
     } finally {
       setActionLoading(false);
+    }
+  }
+
+  async function handleRefresh() {
+    setRefreshing(true);
+    try {
+      const refreshedTask = await fetchTask();
+      if (refreshedTask) {
+        addToast(t('tasks.refreshReady', 'Task data refreshed'), 'success');
+      }
+    } catch (error) {
+      addToast(error.message || t('common.loadError'), 'error');
+    } finally {
+      setRefreshing(false);
     }
   }
 
@@ -531,6 +564,13 @@ export default function TaskDetailPage() {
           )}
         </div>
         <div className="topbar-actions">
+          <button
+            className="btn btn-ghost btn-sm"
+            onClick={handleRefresh}
+            disabled={refreshing}
+          >
+            ↻ {refreshing ? t('common.loading') : t('common.refresh')}
+          </button>
           <StatusBadge status={task.status} />
         </div>
       </div>
@@ -571,7 +611,7 @@ export default function TaskDetailPage() {
               {task.notes && (
                 <div style={{ marginTop: 16, padding: '10px 14px', background: 'var(--bg-3)', borderRadius: 8 }}>
                   <div style={{ fontSize: 11, color: 'var(--text-3)', fontWeight: 600, marginBottom: 4 }}>{t('tasks.notes')}</div>
-                  <div style={{ fontSize: 13, color: 'var(--text-1)' }}>{capitalizeFirst(task.notes)}</div>
+                  <div style={{ fontSize: 13, color: 'var(--text-1)' }}>{task.notes}</div>
                 </div>
               )}
             </div>
@@ -1257,7 +1297,7 @@ export default function TaskDetailPage() {
               </div>
               <div>
                 <label className="form-label">{t('tasks.notes')}</label>
-                <textarea className="input input-capitalize-first" rows={4} value={editForm.notes} onChange={e => setEditField('notes', e.target.value)} style={{ resize: 'vertical' }} />
+                <textarea className="input" rows={4} value={editForm.notes} onChange={e => setEditField('notes', e.target.value)} style={{ resize: 'vertical' }} />
               </div>
             </div>
             <div className="modal-footer">

@@ -109,6 +109,8 @@ router.put('/:id', (req, res) => {
       full_name: req.body?.full_name,
       phone: req.body?.phone,
       email: req.body?.email,
+      is_blacklisted: req.body?.is_blacklisted,
+      blacklist_note: req.body?.blacklist_note,
     });
 
     db.prepare(`

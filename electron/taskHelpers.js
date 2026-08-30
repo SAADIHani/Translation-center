@@ -135,6 +135,13 @@ function isValidEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || '').trim());
 }
 
+function normalizeBooleanFlag(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  const normalized = String(value || '').trim().toLowerCase();
+  return ['1', 'true', 'yes', 'on'].includes(normalized);
+}
+
 function formatLanguagePair(pair) {
   if (!pair?.source_language || !pair?.target_language) return '';
   return `${pair.source_language} → ${pair.target_language}`;
@@ -197,6 +204,10 @@ function upsertClient(db, payload) {
   const fullName = capitalizeFirstText(String(payload.full_name || '').trim());
   const phone = normalizePhoneNumber(payload.phone);
   const email = String(payload.email || '').trim().toLowerCase();
+  const hasBlacklistFlag = Object.prototype.hasOwnProperty.call(payload || {}, 'is_blacklisted');
+  const hasBlacklistNote = Object.prototype.hasOwnProperty.call(payload || {}, 'blacklist_note');
+  const requestedBlacklistFlag = hasBlacklistFlag ? normalizeBooleanFlag(payload.is_blacklisted) : null;
+  const requestedBlacklistNote = capitalizeFirstText(String(payload.blacklist_note || '').trim()) || null;
   validateClientPayload({ full_name: fullName, phone, email });
 
   const now = new Date().toISOString();
@@ -217,18 +228,26 @@ function upsertClient(db, payload) {
   }
 
   if (client) {
+    const nextIsBlacklisted = hasBlacklistFlag
+      ? (requestedBlacklistFlag ? 1 : 0)
+      : Number(client.is_blacklisted || 0);
+    const nextBlacklistNote = nextIsBlacklisted
+      ? (hasBlacklistNote ? requestedBlacklistNote : (client.blacklist_note || null))
+      : null;
     db.prepare(`
       UPDATE clients
-      SET full_name=?, phone=?, email=?, updated_at=?
+      SET full_name=?, phone=?, email=?, is_blacklisted=?, blacklist_note=?, updated_at=?
       WHERE id=?
-    `).run(fullName, phone, email, now, client.id);
+    `).run(fullName, phone, email, nextIsBlacklisted, nextBlacklistNote, now, client.id);
     return db.prepare('SELECT * FROM clients WHERE id=?').get(client.id);
   }
 
+  const nextIsBlacklisted = hasBlacklistFlag && requestedBlacklistFlag ? 1 : 0;
+  const nextBlacklistNote = nextIsBlacklisted ? requestedBlacklistNote : null;
   const result = db.prepare(`
-    INSERT INTO clients (full_name, phone, email, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(fullName, phone, email, now, now);
+    INSERT INTO clients (full_name, phone, email, is_blacklisted, blacklist_note, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(fullName, phone, email, nextIsBlacklisted, nextBlacklistNote, now, now);
   return db.prepare('SELECT * FROM clients WHERE id=?').get(result.lastInsertRowid);
 }
 
@@ -424,9 +443,9 @@ async function rebuildClientMasterDocument(db, clientId) {
     );
     children.push(new Paragraph({ text: `Languages: ${task.language_pairs_summary || formatLanguagePair(task)}` }));
     children.push(new Paragraph({ text: `Completed: ${task.completed_at ? new Date(task.completed_at).toLocaleString() : new Date(task.updated_at || task.created_at).toLocaleString()}` }));
-    if (task.completion_recipient_type === 'client' && task.completion_recipient_name) {
+    if ((task.completed_at || task.status === 'completed') && task.completion_recipient_type === 'client' && task.completion_recipient_name) {
       children.push(new Paragraph({ text: `Collected by: ${task.completion_recipient_name}` }));
-    } else if (task.delivery_company_name) {
+    } else if ((task.completed_at || task.status === 'completed') && task.delivery_company_name) {
       children.push(new Paragraph({ text: `Delivered by company: ${task.delivery_company_name}` }));
     }
     if (translatedFile?.file_name) {

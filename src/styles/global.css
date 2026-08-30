@@ -1887,8 +1887,13 @@ tr:hover td { background: var(--surface-hover); }
 
 .document-entry-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
+}
+
+.document-entry-files {
+  display: grid;
+  gap: 8px;
 }
 
 .document-entry-file {

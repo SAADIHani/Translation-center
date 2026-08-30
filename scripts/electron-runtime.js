@@ -1,6 +1,5 @@
 const { execSync, spawnSync } = require('child_process');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 
 const { downloadArtifact } = require('@electron/get');
@@ -118,15 +117,10 @@ function getNodeModulesDistDir() {
   return path.join(electronDir, 'dist');
 }
 
-function getTempRuntimeDir(version, platform, arch) {
-  return path.join(os.tmpdir(), 'translation-center-electron', `electron-v${version}-${platform}-${arch}`);
-}
-
 module.exports = {
   ensureElectronRuntime,
   getElectronPackageInfo,
   getNodeModulesDistDir,
   getPlatformPath,
-  getTempRuntimeDir,
   projectDir,
 };

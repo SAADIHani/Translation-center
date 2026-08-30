@@ -38,6 +38,7 @@ let serviceManagedMode = false;
 let awaitingInstallModeSelection = false;
 let resolveInstallModeSelection = null;
 let startServer;
+let chokidarModulePromise = null;
 
 function logMain(scope, payload = {}, level = 'info') {
   const logger =
@@ -47,6 +48,57 @@ function logMain(scope, payload = {}, level = 'info') {
         ? console.warn
         : console.info;
   logger(`[main:${scope}]`, payload);
+}
+
+function formatErrorForLogs(error) {
+  return {
+    message: error?.message || String(error || ''),
+    stack: error?.stack || '',
+  };
+}
+
+function getProductionStartupErrorCopy() {
+  return {
+    title: `${APP_DISPLAY_NAME} couldn't start`,
+    message: `${APP_DISPLAY_NAME} couldn't finish opening.`,
+    detail: 'Please restart the app. If the problem continues, contact support. The technical details were saved to the app logs.',
+  };
+}
+
+function getProductionFileWatchErrorMessage() {
+  return 'Live sync is unavailable right now. You can keep working, then use Refresh to pull the latest file updates.';
+}
+
+async function showStartupErrorDialog(error) {
+  logMain('app:startup-error', formatErrorForLogs(error), 'error');
+
+  if (isDev) {
+    dialog.showErrorBox('Startup Error', error?.stack || String(error));
+    return;
+  }
+
+  const copy = getProductionStartupErrorCopy();
+  await dialog.showMessageBox(mainWindow || undefined, {
+    type: 'error',
+    title: copy.title,
+    message: copy.message,
+    detail: copy.detail,
+    buttons: ['OK'],
+    defaultId: 0,
+    noLink: true,
+  }).catch(() => {});
+}
+
+async function loadChokidar() {
+  if (!chokidarModulePromise) {
+    chokidarModulePromise = import('chokidar')
+      .then((module) => module?.default || module)
+      .catch((error) => {
+        chokidarModulePromise = null;
+        throw error;
+      });
+  }
+  return chokidarModulePromise;
 }
 
 function getStartServer() {
@@ -1071,7 +1123,7 @@ app.whenReady().then(async () => {
     }
     await loadPrimaryWindowForCurrentMode();
   } catch (error) {
-    dialog.showErrorBox('Startup Error', error?.stack || String(error));
+    await showStartupErrorDialog(error);
     app.exit(1);
     return;
   }
@@ -1085,7 +1137,7 @@ app.whenReady().then(async () => {
     try {
       await loadPrimaryWindowForCurrentMode();
     } catch (error) {
-      dialog.showErrorBox('Startup Error', error?.stack || String(error));
+      await showStartupErrorDialog(error);
     }
   });
 });
@@ -1244,62 +1296,81 @@ ipcMain.handle('client-file:openTaskFolder', async (_event, payload) => {
 // ── IPC: watch a file for external changes (translator saved in Word)
 //   Sends 'file:changed' event back to renderer whenever the file is written.
 ipcMain.handle('file:watch', async (_event, taskId, absPath) => {
-  // Stop any existing watcher for this task
-  if (watchers.has(taskId)) {
-    watchers.get(taskId).close();
-    watchers.delete(taskId);
-  }
-  if (!absPath || !fs.existsSync(absPath)) return { ok: false, error: 'File not found' };
+  try {
+    // Stop any existing watcher for this task
+    if (watchers.has(taskId)) {
+      watchers.get(taskId).close();
+      watchers.delete(taskId);
+    }
+    if (!absPath || !fs.existsSync(absPath)) return { ok: false, error: 'File not found' };
 
-  // Use chokidar for reliable cross-platform watching
-  const chokidar = require('chokidar');
-  const targetPath = path.resolve(absPath);
-  const targetDir = path.dirname(targetPath);
-  const targetName = path.basename(targetPath);
+    const chokidar = await loadChokidar();
+    const targetPath = path.resolve(absPath);
+    const targetDir = path.dirname(targetPath);
+    const targetName = path.basename(targetPath);
 
-  logMain('file:watch-start', {
-    taskId,
-    targetPath,
-    targetDir,
-    targetName,
-  });
-
-  const watcher = chokidar.watch(targetDir, {
-    persistent: true,
-    ignoreInitial: true,
-    depth: 0,
-    atomic: true,
-    awaitWriteFinish: { stabilityThreshold: 800, pollInterval: 100 },
-  });
-
-  const emitChanged = (eventType, changedPath) => {
-    const normalizedChangedPath = path.resolve(String(changedPath || ''));
-    if (path.basename(normalizedChangedPath) !== targetName) return;
-
-    logMain('file:watch-event', {
+    logMain('file:watch-start', {
       taskId,
-      eventType,
-      changedPath: normalizedChangedPath,
       targetPath,
+      targetDir,
+      targetName,
     });
 
-    if (eventType !== 'change' && eventType !== 'add') {
-      return;
-    }
+    const watcher = chokidar.watch(targetDir, {
+      persistent: true,
+      ignoreInitial: true,
+      depth: 0,
+      atomic: true,
+      awaitWriteFinish: { stabilityThreshold: 800, pollInterval: 100 },
+    });
 
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('file:changed', { taskId, absPath: targetPath, eventType });
-    }
-  };
+    const emitChanged = (eventType, changedPath) => {
+      const normalizedChangedPath = path.resolve(String(changedPath || ''));
+      if (path.basename(normalizedChangedPath) !== targetName) return;
 
-  // Word often saves by replacing the file atomically, which can emit "add"
-  // instead of a plain "change" depending on the platform and filesystem.
-  watcher.on('change', (changedPath) => emitChanged('change', changedPath));
-  watcher.on('add', (changedPath) => emitChanged('add', changedPath));
-  watcher.on('unlink', (changedPath) => emitChanged('unlink', changedPath));
+      logMain('file:watch-event', {
+        taskId,
+        eventType,
+        changedPath: normalizedChangedPath,
+        targetPath,
+      });
 
-  watchers.set(taskId, watcher);
-  return { ok: true };
+      if (eventType !== 'change' && eventType !== 'add') {
+        return;
+      }
+
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('file:changed', { taskId, absPath: targetPath, eventType });
+      }
+    };
+
+    watcher.on('error', (error) => {
+      logMain('file:watch-runtime-error', {
+        taskId,
+        targetPath,
+        ...formatErrorForLogs(error),
+      }, 'error');
+    });
+
+    // Word often saves by replacing the file atomically, which can emit "add"
+    // instead of a plain "change" depending on the platform and filesystem.
+    watcher.on('change', (changedPath) => emitChanged('change', changedPath));
+    watcher.on('add', (changedPath) => emitChanged('add', changedPath));
+    watcher.on('unlink', (changedPath) => emitChanged('unlink', changedPath));
+
+    watchers.set(taskId, watcher);
+    return { ok: true };
+  } catch (error) {
+    logMain('file:watch-setup-error', {
+      taskId,
+      absPath,
+      ...formatErrorForLogs(error),
+    }, 'error');
+    return {
+      ok: false,
+      error: isDev ? (error?.stack || error?.message || String(error)) : getProductionFileWatchErrorMessage(),
+    };
+  }
 });
 
 // ── IPC: stop watching a file

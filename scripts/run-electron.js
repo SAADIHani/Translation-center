@@ -1,18 +1,28 @@
 #!/usr/bin/env node
 
+const fs = require('fs');
+const path = require('path');
 const { spawn } = require('child_process');
 
 const {
   ensureElectronRuntime,
   getElectronPackageInfo,
-  getTempRuntimeDir,
+  getNodeModulesDistDir,
+  getPlatformPath,
   projectDir,
 } = require('./electron-runtime');
 
 async function main() {
   const { version, platform, arch } = getElectronPackageInfo();
-  const runtimeDir = getTempRuntimeDir(version, platform, arch);
-  const { executablePath } = await ensureElectronRuntime(runtimeDir);
+  const runtimeDir = getNodeModulesDistDir();
+  const electronDir = path.join(projectDir, 'node_modules', 'electron');
+  const electronPathFile = path.join(electronDir, 'path.txt');
+  const platformPath = getPlatformPath(platform);
+
+  await ensureElectronRuntime(runtimeDir);
+  fs.writeFileSync(electronPathFile, platformPath);
+
+  const executablePath = path.join(runtimeDir, platformPath);
 
   const child = spawn(executablePath, process.argv.slice(2), {
     cwd: projectDir,
