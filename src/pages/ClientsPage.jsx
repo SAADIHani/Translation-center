@@ -113,7 +113,7 @@ function ClientModal({ client, onClose, onSave }) {
 
 export default function ClientsPage() {
   const { t } = useTranslation();
-  const { addToast } = useSocket();
+  const { addToast, subscribe } = useSocket();
   const navigate = useNavigate();
   const [clients, setClients] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
@@ -147,6 +147,14 @@ export default function ClientsPage() {
     loadClients();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const events = ['task_created', 'task_updated', 'task_deleted'];
+    const unsubs = events.map((eventName) => subscribe(eventName, () => {
+      loadClients(selectedId);
+    }));
+    return () => unsubs.forEach((unsub) => unsub());
+  }, [selectedId, subscribe]);
 
   async function selectClient(id) {
     setSelectedId(id);

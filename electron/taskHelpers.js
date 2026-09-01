@@ -65,7 +65,15 @@ function joinRelativeStoragePath(...segments) {
 
 function getDataAbsolutePath(relativePath) {
   const normalized = normalizeRelativeStoragePath(relativePath);
-  return normalized ? path.join(DATA_DIR, ...normalized.split('/')) : DATA_DIR;
+  if (!normalized) return DATA_DIR;
+
+  const parts = normalized.split('/');
+  if (parts[0] === 'storage') {
+    const storageParts = parts.slice(1);
+    return storageParts.length > 0 ? path.join(STORAGE_DIR, ...storageParts) : STORAGE_DIR;
+  }
+
+  return path.join(DATA_DIR, ...parts);
 }
 
 function getTaskTranslationFileName(task, extension = '.docx') {
@@ -192,10 +200,7 @@ function validateClientPayload({ full_name, phone, email }) {
   if (!isValidAlgerianPhoneNumber(phone)) {
     throw new Error('Invalid Algerian phone number');
   }
-  if (!String(email || '').trim()) {
-    throw new Error('Client email is required');
-  }
-  if (!isValidEmail(email)) {
+  if (String(email || '').trim() && !isValidEmail(email)) {
     throw new Error('Invalid client email');
   }
 }
@@ -203,7 +208,8 @@ function validateClientPayload({ full_name, phone, email }) {
 function upsertClient(db, payload) {
   const fullName = capitalizeFirstText(String(payload.full_name || '').trim());
   const phone = normalizePhoneNumber(payload.phone);
-  const email = String(payload.email || '').trim().toLowerCase();
+  const email = String(payload.email || '').trim().toLowerCase() || null;
+  const hasEmailValue = Boolean(email);
   const hasBlacklistFlag = Object.prototype.hasOwnProperty.call(payload || {}, 'is_blacklisted');
   const hasBlacklistNote = Object.prototype.hasOwnProperty.call(payload || {}, 'blacklist_note');
   const requestedBlacklistFlag = hasBlacklistFlag ? normalizeBooleanFlag(payload.is_blacklisted) : null;
@@ -228,6 +234,7 @@ function upsertClient(db, payload) {
   }
 
   if (client) {
+    const nextEmail = hasEmailValue ? email : (client.email || null);
     const nextIsBlacklisted = hasBlacklistFlag
       ? (requestedBlacklistFlag ? 1 : 0)
       : Number(client.is_blacklisted || 0);
@@ -238,7 +245,7 @@ function upsertClient(db, payload) {
       UPDATE clients
       SET full_name=?, phone=?, email=?, is_blacklisted=?, blacklist_note=?, updated_at=?
       WHERE id=?
-    `).run(fullName, phone, email, nextIsBlacklisted, nextBlacklistNote, now, client.id);
+    `).run(fullName, phone, nextEmail, nextIsBlacklisted, nextBlacklistNote, now, client.id);
     return db.prepare('SELECT * FROM clients WHERE id=?').get(client.id);
   }
 

@@ -1,4 +1,4 @@
-export const DOCUMENT_FILE_ACCEPT = '.docx,.doc,.pdf,.txt,.odt,.html,.htm';
+export const DOCUMENT_FILE_ACCEPT = '.docx,.doc,.pdf,.txt,.odt,.html,.htm,.jpg,.jpeg,.png,.tif,.tiff';
 
 export function createEmptyDocumentEntry() {
   return {

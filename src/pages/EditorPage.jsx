@@ -735,7 +735,7 @@ export default function EditorPage() {
 
   const originalFiles  = task.files?.filter(f => f.file_type === 'original') || [];
   const translatedFile = task.files?.find(f => f.file_type === 'translated');
-  const isAssignedWorker = (user?.role === 'admin' || user?.role === 'translator')
+  const isAssignedWorker = ['admin', 'translator', 'senior'].includes(user?.role)
     && Number(task.assigned_to) === Number(user?.id);
   const canAdminSubmit = user?.role === 'admin' && ['assigned', 'in_progress', 'returned'].includes(task.status);
 

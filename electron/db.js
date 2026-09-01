@@ -10,6 +10,7 @@ const {
   DATA_DIR,
   DB_PATH,
   STORAGE_DIR,
+  INTERNAL_STORAGE_DIR,
   LEGACY_DATA_DIR,
   LEGACY_DB_PATH,
   LEGACY_STORAGE_DIR,
@@ -45,6 +46,34 @@ function removeIfExists(targetPath) {
   if (fs.existsSync(targetPath)) {
     fs.rmSync(targetPath, { recursive: true, force: true });
   }
+}
+
+function directoryHasFiles(targetPath) {
+  try {
+    return fs.existsSync(targetPath) && fs.readdirSync(targetPath).length > 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+function migrateStorageDirectoryIfNeeded() {
+  const normalizedStorageDir = path.resolve(STORAGE_DIR);
+  const candidateDirs = [
+    INTERNAL_STORAGE_DIR,
+    LEGACY_STORAGE_DIR,
+  ]
+    .filter(Boolean)
+    .map((entry) => path.resolve(entry))
+    .filter((entry, index, all) => all.indexOf(entry) === index && entry !== normalizedStorageDir);
+
+  fs.mkdirSync(STORAGE_DIR, { recursive: true });
+  if (directoryHasFiles(STORAGE_DIR)) return;
+
+  const sourceDir = candidateDirs.find((entry) => directoryHasFiles(entry));
+  if (!sourceDir) return;
+
+  copyDirectory(sourceDir, STORAGE_DIR);
+  console.log(`Migrated storage files from ${sourceDir} to ${STORAGE_DIR}`);
 }
 
 function migrateLegacyDataIfNeeded() {
@@ -245,6 +274,7 @@ function ensureTaskSchemaUpToDate(database = getDb()) {
 
 async function initDb() {
   migrateLegacyDataIfNeeded();
+  migrateStorageDirectoryIfNeeded();
 
   // Ensure the data directory exists (important on first run after install)
   fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });

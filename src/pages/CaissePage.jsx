@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useSocket } from '../context/SocketContext';
+import { useAuth } from '../context/AuthContext';
 import StatusBadge from '../components/StatusBadge';
 import DateRangeFilter from '../components/DateRangeFilter';
 import PaginationControls from '../components/PaginationControls';
@@ -161,6 +162,7 @@ function ExpenseModal({ expense, readOnly = false, onClose, onSaved, addToast, c
 export default function CaissePage() {
   const { t } = useTranslation();
   const { subscribe, addToast } = useSocket();
+  const { user } = useAuth();
   const currency = t('common.currency');
   const addToastRef = useRef(addToast);
   useEffect(() => { addToastRef.current = addToast; }, [addToast]);
@@ -181,6 +183,8 @@ export default function CaissePage() {
   const [from, setFrom] = useState(initialRange.from);
   const [to, setTo] = useState(initialRange.to);
   const [page, setPage] = useState(1);
+  const canAddExpense = ['admin', 'reception', 'senior'].includes(user?.role);
+  const canEditExpense = user?.role === 'admin';
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
@@ -206,7 +210,7 @@ export default function CaissePage() {
 
   // Auto-refresh on financial events
   useEffect(() => {
-    const events = ['task_updated', 'task_created', 'expense_added'];
+    const events = ['task_updated', 'task_created', 'task_deleted', 'expense_added'];
     const unsubs = events.map(ev => subscribe(ev, fetchAll));
     return () => unsubs.forEach(fn => fn());
   }, [subscribe, fetchAll]);
@@ -446,9 +450,11 @@ export default function CaissePage() {
             <span style={{ fontWeight: 700, color: 'var(--red)', fontSize: 18 }}>{total.toLocaleString()} {currency}</span>
             <span style={{ marginLeft: 8 }}>· {filteredExpenses.length} dépense{filteredExpenses.length !== 1 ? 's' : ''}</span>
           </div>
-          <button className="btn btn-primary" onClick={() => setShowAddExpense(true)}>
-            + Nouvelle dépense
-          </button>
+          {canAddExpense ? (
+            <button className="btn btn-primary" onClick={() => setShowAddExpense(true)}>
+              + Nouvelle dépense
+            </button>
+          ) : null}
         </div>
         <div className="card" style={{ padding: 0 }}>
           <>
@@ -488,20 +494,24 @@ export default function CaissePage() {
                        >
                          Voir
                        </button>
-                       <button
-                         className="btn btn-ghost btn-sm"
-                         onClick={() => openExpenseEdit(e)}
-                       >
-                         Modifier
-                       </button>
-                       <button
-                         className="btn btn-ghost btn-sm"
-                         style={{ color: 'var(--red)' }}
-                         disabled={deletingId === e.id}
-                         onClick={() => handleDeleteExpense(e.id)}
-                       >
-                         🗑
-                       </button>
+                       {canEditExpense ? (
+                         <button
+                           className="btn btn-ghost btn-sm"
+                           onClick={() => openExpenseEdit(e)}
+                         >
+                           Modifier
+                         </button>
+                       ) : null}
+                       {canEditExpense ? (
+                         <button
+                           className="btn btn-ghost btn-sm"
+                           style={{ color: 'var(--red)' }}
+                           disabled={deletingId === e.id}
+                           onClick={() => handleDeleteExpense(e.id)}
+                         >
+                           🗑
+                         </button>
+                       ) : null}
                       </div>
                      </td>
                    </tr>

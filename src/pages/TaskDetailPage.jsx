@@ -5,6 +5,7 @@ import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import DocumentEntriesField from '../components/DocumentEntriesField';
+import PasswordInput from '../components/PasswordInput';
 import StatusBadge from '../components/StatusBadge';
 import {
   SUPPORTED_LANGUAGES,
@@ -29,6 +30,47 @@ import { capitalizeFirst } from '../utils/textFormat';
 
 function isValidAlgerianPhone(value) {
   return /^(0)(5|6|7)\d{8}$/.test(String(value || '').replace(/\s+/g, ''));
+}
+
+function isValidEmail(value) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || '').trim());
+}
+
+function TrashIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path
+        d="M4 7h16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+      <path
+        d="M9 7V5.8c0-.7.5-1.3 1.2-1.3h3.6c.7 0 1.2.6 1.2 1.3V7"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M7.5 7 8.2 18c.1.9.8 1.5 1.7 1.5h4.2c.9 0 1.6-.6 1.7-1.5L16.5 7"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M10 10.5v5.5M14 10.5v5.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
 }
 
 export default function TaskDetailPage() {
@@ -71,8 +113,10 @@ export default function TaskDetailPage() {
   const [showCompleteModal, setShowCompleteModal] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [showAssignModal, setShowAssignModal] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
   const [deliveryCompanies, setDeliveryCompanies] = useState([]);
   const [completionForm, setCompletionForm] = useState({
@@ -116,7 +160,7 @@ export default function TaskDetailPage() {
     api.getClients().then(setClients).catch(() => {});
     // Load active workers who can take translation tasks
     api.getUsers().then(users => {
-      setTranslators(users.filter(u => ['translator', 'admin'].includes(u.role) && u.is_active));
+      setTranslators(users.filter(u => ['translator', 'senior', 'admin'].includes(u.role) && u.is_active));
     }).catch(() => {});
     api.getDeliveryCompanies().then(setDeliveryCompanies).catch(() => {});
     api.getDocumentTypes().then(setDocumentCatalog).catch(() => {});
@@ -125,7 +169,7 @@ export default function TaskDetailPage() {
   // Refresh on socket events for this specific task
   useEffect(() => {
     const handler = (data) => { if (String(data.taskId) === String(id)) fetchTask(); };
-    const events = ['task_assigned', 'task_updated', 'task_submitted', 'task_claimed', 'task_validated', 'task_returned'];
+    const events = ['task_assigned', 'task_updated', 'task_submitted', 'task_claimed', 'task_validated', 'task_returned', 'task_deleted'];
     const unsubs = events.map(ev => subscribe(ev, handler));
     return () => unsubs.forEach(fn => fn());
   }, [id, fetchTask, subscribe]);
@@ -299,6 +343,26 @@ export default function TaskDetailPage() {
     }
   }
 
+  async function handleDeleteTask() {
+    if (!deletePassword.trim()) {
+      addToast(t('tasks.deleteTaskPasswordRequired', 'Enter the admin password to delete this task.'), 'error');
+      return;
+    }
+
+    setActionLoading(true);
+    try {
+      await api.deleteTask(id, deletePassword);
+      setShowDeleteModal(false);
+      setDeletePassword('');
+      addToast(t('tasks.taskDeleted', 'Task deleted permanently'), 'success');
+      navigate('/tasks');
+    } catch (error) {
+      addToast(error.message, 'error');
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
   function openEditModal() {
     const deadlineValue = formatDeadlineForDateInput(task.deadline);
     setEditClientMode(task.client_id && sortedClients.length > 0 ? 'existing' : 'new');
@@ -394,7 +458,9 @@ export default function TaskDetailPage() {
     if (!editForm.client_name.trim()) nextErrors.client_name = t('validation.required');
     if (!editForm.client_phone?.trim()) nextErrors.client_phone = t('validation.required');
     else if (!isValidAlgerianPhone(editForm.client_phone)) nextErrors.client_phone = t('clients.phoneInvalid', 'Use a valid Algerian phone number');
-    if (!editForm.client_email?.trim()) nextErrors.client_email = t('validation.required');
+    if (editForm.client_email?.trim() && !isValidEmail(editForm.client_email)) {
+      nextErrors.client_email = t('clients.emailInvalid', 'Use a valid email address');
+    }
     if (!editForm.brought_by?.trim()) nextErrors.brought_by = t('validation.required');
     if (!editForm.deadline) nextErrors.deadline = t('validation.required');
     if (!editForm.total_price || parseFloat(editForm.total_price) <= 0) nextErrors.total_price = t('tasks.totalPriceRequired');
@@ -431,7 +497,8 @@ export default function TaskDetailPage() {
   const isSenior     = user.role === 'senior';
   const isReviewController = isSenior || isAdmin;
   const isAdminOrReception = isAdmin || isReception;
-  const isAssignedWorker = (isTranslator || isAdmin) && Number(task.assigned_to) === Number(user.id);
+  const isAssignedWorker = (isTranslator || isSenior || isAdmin) && Number(task.assigned_to) === Number(user.id);
+  const isAssignedReviewer = (isSenior || isAdmin) && Number(task.validated_by) === Number(user.id);
   const canAdminTakeOverWork = isAdmin;
   const canAdminSubmitDirectly = isAdmin && ['assigned', 'in_progress', 'returned'].includes(task.status);
   const isFullyPaid = (task.remaining_amount || 0) <= 0;
@@ -441,7 +508,7 @@ export default function TaskDetailPage() {
     'assigned', 'in_progress', 'in_review', 'validating', 'validated', 'completed', 'returned', 'cancelled',
   ]);
   const SENIOR_HISTORY_STATUSES = new Set([
-    'in_review', 'validating', 'validated', 'completed', 'returned', 'cancelled',
+    'assigned', 'in_progress', 'in_review', 'validating', 'validated', 'completed', 'returned', 'cancelled',
   ]);
 
   const visibleHistory = (() => {
@@ -459,7 +526,8 @@ export default function TaskDetailPage() {
   const originalFiles = task.files?.filter(f => f.file_type === 'original') || [];
   const canOpenEditor = originalFiles.length > 0 && (
     isAdminOrReception ||
-    ((isTranslator || isSenior) && ['assigned', 'in_progress', 'validating'].includes(task.status))
+    (isAssignedWorker && ['assigned', 'in_progress', 'returned'].includes(task.status)) ||
+    (isAssignedReviewer && ['validating', 'validated'].includes(task.status))
   );
   const canManagePayments = isAdminOrReception
     && !['completed', 'cancelled'].includes(task.status)
@@ -896,15 +964,32 @@ export default function TaskDetailPage() {
                 )}
               </div>
 
-              {canCancelTask && (
+              {(canCancelTask || isAdmin) && (
                 <div className="task-workflow-danger">
-                  <button
-                    className="btn task-workflow-cancel-btn"
-                    onClick={() => setShowCancelModal(true)}
-                    disabled={actionLoading}
-                  >
-                    {t('tasks.cancelTask')}
-                  </button>
+                  {canCancelTask ? (
+                    <button
+                      className="btn task-workflow-cancel-btn"
+                      onClick={() => setShowCancelModal(true)}
+                      disabled={actionLoading}
+                    >
+                      {t('tasks.cancelTask')}
+                    </button>
+                  ) : null}
+                  {isAdmin ? (
+                    <button
+                      className="btn task-delete-trigger"
+                      onClick={() => setShowDeleteModal(true)}
+                      disabled={actionLoading}
+                    >
+                      <span className="task-delete-trigger-icon" aria-hidden="true">
+                        <TrashIcon />
+                      </span>
+                      <span className="task-delete-trigger-copy">
+                        <strong>{t('tasks.deleteTask', 'Delete Task')}</strong>
+                        <small>{t('tasks.confirmDeleteTask', 'Delete permanently')}</small>
+                      </span>
+                    </button>
+                  ) : null}
                 </div>
               )}
             </div>
@@ -1097,7 +1182,7 @@ export default function TaskDetailPage() {
                   <option value="">{t('tasks.selectTranslator')}</option>
                   {translators.map(tr => (
                     <option key={tr.id} value={tr.id}>
-                      {tr.name}{tr.role === 'admin' ? ` (${t('roles.admin')})` : ''}
+                      {tr.name}{['admin', 'senior'].includes(tr.role) ? ` (${t(`roles.${tr.role}`)})` : ''}
                     </option>
                   ))}
                 </select>
@@ -1213,7 +1298,7 @@ export default function TaskDetailPage() {
                   {editErrors.client_phone && <div className="form-error">{editErrors.client_phone}</div>}
                 </div>
                 <div className="form-group">
-                  <label className="form-label">{t('clients.email', 'Email')} *</label>
+                  <label className="form-label">{t('clients.email', 'Email')} {t('common.optional', '(optional)')}</label>
                   <input
                     className={`input${editErrors.client_email ? ' input-error' : ''}`}
                     disabled={editClientFieldsLocked}
@@ -1411,6 +1496,74 @@ export default function TaskDetailPage() {
                 disabled={actionLoading}
               >
                 {t('tasks.confirmCancel')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showDeleteModal && (
+        <div className="modal-overlay" onClick={() => { if (!actionLoading) { setShowDeleteModal(false); setDeletePassword(''); } }}>
+          <div className="modal task-delete-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 520 }}>
+            <div className="modal-header">
+              <div>
+                <div className="modal-title">{t('tasks.deleteTask', 'Delete Task')}</div>
+              </div>
+              <button
+                className="modal-close"
+                type="button"
+                onClick={() => { if (!actionLoading) { setShowDeleteModal(false); setDeletePassword(''); } }}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="modal-body task-delete-modal-body">
+              <div className="task-delete-modal-alert">
+                <div className="task-delete-modal-badge" aria-hidden="true">
+                  <TrashIcon />
+                </div>
+                <div className="task-delete-modal-copy">
+                  <span className="task-delete-modal-kicker">
+                    {t('tasks.confirmDeleteTask', 'Delete permanently')}
+                  </span>
+                  <p>
+                    {t('tasks.deleteTaskWarning', 'This permanently removes the task, its files, payments, refunds, and history from the system.')}
+                  </p>
+                </div>
+              </div>
+              <div className="data-panel task-delete-task-panel">
+                <div className="hero-meta-label">{t('tasks.task')}</div>
+                <div className="hero-meta-value" style={{ fontSize: 16 }}>
+                  #{String(task.id).padStart(4, '0')} · {capitalizeFirst(task.client_name)}
+                </div>
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">{t('tasks.adminPassword', 'Admin password')}</label>
+                <PasswordInput
+                  className="input"
+                  autoComplete="current-password"
+                  value={deletePassword}
+                  onChange={(event) => setDeletePassword(event.target.value)}
+                />
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button
+                className="btn btn-ghost"
+                type="button"
+                onClick={() => { setShowDeleteModal(false); setDeletePassword(''); }}
+                disabled={actionLoading}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                className="btn btn-danger task-delete-confirm-btn"
+                type="button"
+                onClick={handleDeleteTask}
+                disabled={actionLoading || !deletePassword.trim()}
+              >
+                <TrashIcon />
+                {actionLoading ? t('common.loading') : t('tasks.confirmDeleteTask', 'Delete permanently')}
               </button>
             </div>
           </div>

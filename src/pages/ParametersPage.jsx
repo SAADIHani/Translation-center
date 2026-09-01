@@ -6,7 +6,9 @@ import { getServerBaseUrl, getStoredServerBaseUrl, setServerBaseUrl, loadRuntime
 import { resetConnection } from '../components/ConnectionGate';
 import { api, apiFetch } from '../api';
 import { useAuth } from '../context/AuthContext';
+import PasswordInput from '../components/PasswordInput';
 import { buildDocumentTypeGroups } from '../utils/documentTypes';
+import { clearPreferredScanner, getPreferredScanner, setPreferredScanner as persistPreferredScanner } from '../utils/scannerConfig';
 import { capitalizeFirst } from '../utils/textFormat';
 
 export default function ParametersPage() {
@@ -37,6 +39,7 @@ export default function ParametersPage() {
   const [pwConfirm, setPwConfirm] = useState('');
   const [pwBusy, setPwBusy] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [showScannerConfigModal, setShowScannerConfigModal] = useState(false);
   const [deliveryCompanies, setDeliveryCompanies] = useState([]);
   const [deliveryCompanyName, setDeliveryCompanyName] = useState('');
   const [editingDeliveryCompanyId, setEditingDeliveryCompanyId] = useState(null);
@@ -45,6 +48,10 @@ export default function ParametersPage() {
   const [showDocumentCatalogModal, setShowDocumentCatalogModal] = useState(false);
   const [showServerConfigModal, setShowServerConfigModal] = useState(false);
   const [showSystemModal, setShowSystemModal] = useState(false);
+  const [scanners, setScanners] = useState([]);
+  const [scannersLoading, setScannersLoading] = useState(false);
+  const [scannerError, setScannerError] = useState('');
+  const [preferredScanner, setPreferredScannerState] = useState(() => getPreferredScanner());
   const [documentCatalog, setDocumentCatalog] = useState({ categories: [], items: [] });
   const [documentTypeCategoryKey, setDocumentTypeCategoryKey] = useState('');
   const [documentTypeName, setDocumentTypeName] = useState('');
@@ -55,10 +62,17 @@ export default function ParametersPage() {
     [documentCatalog],
   );
   const canEditServerConfig = !window.electronAPI || clientInstallMode;
+  const canListScanners = Boolean(window.electronAPI?.listScanners);
   const showActivationCard = activationLoaded && !activationInfo.isActivated;
   const documentCatalogEntriesLabel = documentCatalog.items.length === 1
     ? t('parameters.documentCatalogEntriesOne', '1 document')
     : t('parameters.documentCatalogEntriesMany', { count: documentCatalog.items.length, defaultValue: '{{count}} documents' });
+  const preferredScannerLabel = preferredScanner?.name || t('parameters.noScannerSelected', 'No scanner selected');
+  const scannerStatusLabel = !canListScanners
+    ? t('parameters.scannerUnsupportedShort', 'Desktop only')
+    : preferredScanner?.id
+      ? t('common.ready', 'Ready')
+      : t('common.add', 'Add');
 
   useEffect(() => {
     let cancelled = false;
@@ -122,6 +136,35 @@ export default function ParametersPage() {
       setDocumentTypeCategoryKey((current) => current || catalog.categories?.[0]?.key || '');
     } catch (_) {
       // Settings should still load if this list fails.
+    }
+  }
+
+  async function loadScanners() {
+    if (!window.electronAPI?.listScanners) {
+      setScanners([]);
+      setScannerError(t('parameters.scannerUnsupported', 'Scanner selection is available only in the desktop app.'));
+      return;
+    }
+
+    setScannersLoading(true);
+    setScannerError('');
+    try {
+      const result = await window.electronAPI.listScanners();
+      if (!result?.ok) {
+        setScanners([]);
+        setScannerError(result?.error || result?.message || t('parameters.scannerLoadFailed', 'Could not load scanners right now.'));
+        return;
+      }
+
+      setScanners(Array.isArray(result.scanners) ? result.scanners : []);
+      if (!result.supported) {
+        setScannerError(result?.message || t('parameters.scannerUnsupported', 'Scanner selection is available only in the Windows desktop app.'));
+      }
+    } catch (error) {
+      setScanners([]);
+      setScannerError(error.message || t('parameters.scannerLoadFailed', 'Could not load scanners right now.'));
+    } finally {
+      setScannersLoading(false);
     }
   }
 
@@ -241,6 +284,34 @@ export default function ParametersPage() {
     setPwCurrent('');
     setPwNew('');
     setPwConfirm('');
+  }
+
+  function openScannerConfigModal() {
+    setShowScannerConfigModal(true);
+    loadScanners();
+  }
+
+  function closeScannerConfigModal() {
+    setShowScannerConfigModal(false);
+    setScannerError('');
+  }
+
+  function handleSelectScanner(scanner) {
+    persistPreferredScanner(scanner);
+    setPreferredScannerState(scanner);
+    addToast(
+      t('parameters.scannerSaved', {
+        name: scanner?.name || '',
+        defaultValue: 'Scanner "{{name}}" selected',
+      }),
+      'success',
+    );
+  }
+
+  function handleClearScanner() {
+    clearPreferredScanner();
+    setPreferredScannerState(null);
+    addToast(t('parameters.scannerCleared', 'Scanner selection cleared'), 'success');
   }
 
   async function handleSaveConfig() {
@@ -651,6 +722,41 @@ export default function ParametersPage() {
                   >
                     {t('parameters.openServerSettings', 'Open server settings')}
                   </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="card parameters-card">
+            <div className="card-header">
+              <div>
+                <div className="card-title">{t('parameters.scannerTitle', 'Scanner')}</div>
+                <div className="card-subtitle">{t('parameters.scannerSubtitle', 'Choose which connected scanner should be used when task files are scanned directly from the app.')}</div>
+              </div>
+              <button
+                className="btn btn-primary"
+                type="button"
+                onClick={openScannerConfigModal}
+              >
+                {t('parameters.openScannerSettings', 'Open scanner settings')}
+              </button>
+            </div>
+
+            <div className="settings-action-card settings-action-card-compact">
+              <div className="settings-action-copy">
+                <span className="settings-action-kicker">{t('parameters.scannerTitle', 'Scanner')}</span>
+                <strong>{preferredScannerLabel}</strong>
+                <p>{t('parameters.scannerHint', 'This selection is used when you choose "scan from printer" while adding or updating task files.')}</p>
+              </div>
+
+              <div className="settings-action-side">
+                <div className="settings-action-note">
+                  <span>{t('parameters.selectedScanner', 'Selected scanner')}</span>
+                  <strong style={{ fontSize: 16, lineHeight: 1.4 }}>{preferredScanner?.name || t('parameters.noScannerSelectedShort', 'Not set')}</strong>
+                </div>
+                <div className="settings-action-note">
+                  <span>{t('parameters.scannerMode', 'Capture')}</span>
+                  <strong>{scannerStatusLabel}</strong>
                 </div>
               </div>
             </div>
@@ -1260,9 +1366,8 @@ export default function ParametersPage() {
               <div className="modal-body">
                 <div className="form-group">
                   <label className="form-label">{t('parameters.pwCurrent')}</label>
-                  <input
+                  <PasswordInput
                     className="input"
-                    type="password"
                     autoComplete="current-password"
                     value={pwCurrent}
                     onChange={(e) => setPwCurrent(e.target.value)}
@@ -1271,9 +1376,8 @@ export default function ParametersPage() {
 
                 <div className="form-group">
                   <label className="form-label">{t('parameters.pwNew')}</label>
-                  <input
+                  <PasswordInput
                     className="input"
-                    type="password"
                     autoComplete="new-password"
                     value={pwNew}
                     onChange={(e) => setPwNew(e.target.value)}
@@ -1283,9 +1387,8 @@ export default function ParametersPage() {
 
                 <div className="form-group">
                   <label className="form-label">{t('parameters.pwConfirm')}</label>
-                  <input
+                  <PasswordInput
                     className="input"
-                    type="password"
                     autoComplete="new-password"
                     value={pwConfirm}
                     onChange={(e) => setPwConfirm(e.target.value)}
@@ -1306,6 +1409,99 @@ export default function ParametersPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      ) : null}
+
+      {showScannerConfigModal ? (
+        <div className="modal-overlay" onClick={closeScannerConfigModal}>
+          <div className="modal modal-wide" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <div className="modal-title">{t('parameters.scannerModalTitle', 'Scanner settings')}</div>
+                <div className="card-subtitle">{t('parameters.scannerModalSubtitle', 'Choose the scanner used for direct task capture from the app.')}</div>
+              </div>
+              <button className="modal-close" onClick={closeScannerConfigModal} type="button">✕</button>
+            </div>
+
+            <div className="modal-body document-catalog-modal-body">
+              <div className="catalog-modal-summary">
+                <div className="catalog-modal-summary-item">
+                  <span>{t('parameters.selectedScanner', 'Selected scanner')}</span>
+                  <strong style={{ fontSize: 16, lineHeight: 1.35 }}>{preferredScannerLabel}</strong>
+                </div>
+                <div className="catalog-modal-summary-item">
+                  <span>{t('parameters.detectedScanners', 'Detected scanners')}</span>
+                  <strong>{scannersLoading ? t('common.loading') : scanners.length}</strong>
+                </div>
+              </div>
+
+              <div className="form-hint">
+                {t('parameters.scannerSettingsHint', 'This scanner will be used when you choose direct scan while adding files to a task.')}
+              </div>
+
+              {!canListScanners ? (
+                <div className="empty-state" style={{ minHeight: 160 }}>
+                  <p>{t('parameters.scannerUnsupported', 'Scanner selection is available only in the desktop app.')}</p>
+                </div>
+              ) : scannersLoading ? (
+                <div className="empty-state" style={{ minHeight: 160 }}>
+                  <p>{t('tasks.loadingScanners', 'Loading scanners...')}</p>
+                </div>
+              ) : scanners.length === 0 ? (
+                <div className="empty-state" style={{ minHeight: 160 }}>
+                  <p>{scannerError || t('parameters.noScannersDetected', 'No scanners were detected on this computer yet.')}</p>
+                </div>
+              ) : (
+                <div className="scanner-option-list">
+                  {scanners.map((scanner) => {
+                    const isSelected = String(scanner.id) === String(preferredScanner?.id);
+                    return (
+                      <button
+                        key={scanner.id || scanner.name}
+                        type="button"
+                        className={`scanner-option-card${isSelected ? ' is-selected' : ''}`}
+                        onClick={() => handleSelectScanner(scanner)}
+                      >
+                        <div className="scanner-option-copy">
+                          <strong>{scanner.name || t('parameters.unnamedScanner', 'Unnamed scanner')}</strong>
+                          <span>{scanner.id || t('common.details')}</span>
+                        </div>
+                        <span className={`badge ${isSelected ? 'badge-validated' : 'badge-assigned'}`}>
+                          {isSelected ? t('parameters.selected', 'Selected') : t('parameters.useThisScanner', 'Use this scanner')}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {scannerError && canListScanners && scanners.length > 0 ? (
+                <div className="form-error">{scannerError}</div>
+              ) : null}
+            </div>
+
+            <div className="modal-footer">
+              <button className="btn btn-ghost" type="button" onClick={closeScannerConfigModal}>
+                {t('common.close', 'Close')}
+              </button>
+              <button
+                className="btn btn-ghost"
+                type="button"
+                onClick={handleClearScanner}
+                disabled={!preferredScanner?.id}
+              >
+                {t('parameters.clearScannerSelection', 'Clear selection')}
+              </button>
+              <button
+                className="btn btn-primary"
+                type="button"
+                onClick={loadScanners}
+                disabled={!canListScanners || scannersLoading}
+              >
+                {scannersLoading ? t('common.loading') : t('common.refresh')}
+              </button>
+            </div>
           </div>
         </div>
       ) : null}

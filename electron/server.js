@@ -253,7 +253,12 @@ async function startServer() {
     if (hasUnsafeRelativeStoragePath(rawRelPath)) return res.status(403).json({ error: 'Forbidden' });
     const relPath = normalizeRelativeStoragePath(rawRelPath);
     const absPath = getDataAbsolutePath(relPath);
-    if (!absPath.startsWith(DATA_DIR)) return res.status(403).json({ error: 'Forbidden' });
+    const allowedRoots = [DATA_DIR, STORAGE_DIR]
+      .map((entry) => path.resolve(entry));
+    const resolvedPath = path.resolve(absPath);
+    if (!allowedRoots.some((root) => resolvedPath === root || resolvedPath.startsWith(`${root}${path.sep}`))) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
     if (!fs.existsSync(absPath)) {
       logServer('files:not-found-on-disk', {
         requestPath: req.path,

@@ -5,6 +5,17 @@ const { attachTranslationPairs, capitalizeFirstText } = require('../taskHelpers'
 
 router.use(requireAuth);
 
+function canAccessCaisse(user) {
+  return ['admin', 'reception', 'senior'].includes(user?.role);
+}
+
+router.use((req, res, next) => {
+  if (!canAccessCaisse(req.user)) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  next();
+});
+
 // ── GET /api/caisse/summary ─────────────────────────────────────────────────
 router.get('/summary', (req, res) => {
   try {
@@ -159,7 +170,7 @@ router.get('/expenses', (req, res) => {
   }
 });
 
-// ── POST /api/caisse/expenses — any authenticated user ──────────────────────
+// ── POST /api/caisse/expenses — admin, reception, senior ────────────────────
 router.post('/expenses', (req, res) => {
   try {
     const { amount, category } = req.body;

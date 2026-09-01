@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '../context/AuthContext';
 import i18n from '../i18n';
 import { api } from '../api';
+import PasswordInput from '../components/PasswordInput';
 
 const LAST_LOGIN_USER_KEY = 'tc_last_login_user';
 
@@ -129,9 +130,8 @@ export default function LoginPage() {
 
             <div className="form-group">
               <label className="form-label">{t('login.password')}</label>
-              <input
+              <PasswordInput
                 className="form-input"
-                type="password"
                 value={password}
                 onChange={e => setPassword(e.target.value)}
                 placeholder={t('login.password')}

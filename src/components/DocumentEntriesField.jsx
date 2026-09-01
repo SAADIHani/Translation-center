@@ -1,10 +1,31 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSocket } from '../context/SocketContext';
 import {
   DOCUMENT_FILE_ACCEPT,
   getDocumentEntryFiles,
   getDocumentEntryQuantity,
 } from '../utils/documentTypes';
+import { getPreferredScanner } from '../utils/scannerConfig';
+
+function getIpcBytes(bytes) {
+  if (!bytes) return new Uint8Array();
+  if (bytes instanceof Uint8Array) return bytes;
+  if (bytes instanceof ArrayBuffer) return new Uint8Array(bytes);
+  if (Array.isArray(bytes)) return new Uint8Array(bytes);
+  if (bytes?.buffer instanceof ArrayBuffer) {
+    return new Uint8Array(bytes.buffer, bytes.byteOffset || 0, bytes.byteLength || bytes.length || 0);
+  }
+  if (Array.isArray(bytes?.data)) return new Uint8Array(bytes.data);
+  return new Uint8Array();
+}
+
+function appendIndexToFileName(fileName, index) {
+  const safeName = String(fileName || 'scan.jpg');
+  const dotIndex = safeName.lastIndexOf('.');
+  if (dotIndex <= 0) return `${safeName}-${index + 1}`;
+  return `${safeName.slice(0, dotIndex)}-${index + 1}${safeName.slice(dotIndex)}`;
+}
 
 export default function DocumentEntriesField({
   title,
@@ -21,6 +42,137 @@ export default function DocumentEntriesField({
   embedded = false,
 }) {
   const { t } = useTranslation();
+  const { addToast } = useSocket();
+  const fileInputRefs = useRef(new Map());
+  const [pickerEntryIndex, setPickerEntryIndex] = useState(null);
+  const [scanners, setScanners] = useState([]);
+  const [scannersLoading, setScannersLoading] = useState(false);
+  const [scannerError, setScannerError] = useState('');
+  const [scanning, setScanning] = useState(false);
+
+  const canUseScannerCapture = Boolean(window.electronAPI?.listScanners && window.electronAPI?.scanDocument);
+  const preferredScanner = useMemo(() => getPreferredScanner(), [pickerEntryIndex]);
+  const activeEntry = pickerEntryIndex === null ? null : entries[pickerEntryIndex];
+  const activeQuantity = getDocumentEntryQuantity(activeEntry) || 1;
+  const activePreferredScanner = useMemo(() => {
+    if (!preferredScanner?.id) return null;
+    return scanners.find((scanner) => String(scanner.id) === String(preferredScanner.id)) || preferredScanner;
+  }, [preferredScanner, scanners]);
+
+  useEffect(() => {
+    if (pickerEntryIndex === null || !canUseScannerCapture) return;
+
+    let cancelled = false;
+    async function loadScanners() {
+      setScannersLoading(true);
+      setScannerError('');
+      try {
+        const result = await window.electronAPI.listScanners();
+        if (cancelled) return;
+        if (!result?.ok) {
+          setScanners([]);
+          setScannerError(result?.error || result?.message || t('tasks.scannerLoadFailed', 'Could not load scanners right now.'));
+          return;
+        }
+        setScanners(Array.isArray(result.scanners) ? result.scanners : []);
+        if (!result.supported) {
+          setScannerError(result?.message || t('tasks.scannerUnsupported', 'Scanner capture is available only in the Windows desktop app.'));
+        }
+      } catch (loadError) {
+        if (!cancelled) {
+          setScanners([]);
+          setScannerError(loadError.message || t('tasks.scannerLoadFailed', 'Could not load scanners right now.'));
+        }
+      } finally {
+        if (!cancelled) setScannersLoading(false);
+      }
+    }
+
+    loadScanners();
+    return () => { cancelled = true; };
+  }, [pickerEntryIndex, canUseScannerCapture, t]);
+
+  function setFileInputRef(index, node) {
+    if (node) {
+      fileInputRefs.current.set(index, node);
+      return;
+    }
+    fileInputRefs.current.delete(index);
+  }
+
+  function closePicker() {
+    if (scanning) return;
+    setPickerEntryIndex(null);
+    setScannerError('');
+  }
+
+  function openPicker(index) {
+    setPickerEntryIndex(index);
+    setScannerError('');
+  }
+
+  function handleComputerUpload() {
+    if (pickerEntryIndex === null) return;
+    const input = fileInputRefs.current.get(pickerEntryIndex);
+    closePicker();
+    input?.click();
+  }
+
+  async function handleScanUpload() {
+    if (pickerEntryIndex === null || !window.electronAPI?.scanDocument) return;
+
+    if (!preferredScanner?.id) {
+      setScannerError(t('tasks.scannerChooseInSettings', 'Choose the scanner first in Settings.'));
+      return;
+    }
+
+    setScanning(true);
+    try {
+      const scannedFiles = [];
+      for (let index = 0; index < activeQuantity; index += 1) {
+        const result = await window.electronAPI.scanDocument({
+          scannerId: preferredScanner.id,
+          scannerName: preferredScanner.name,
+        });
+
+        if (!result?.ok) {
+          throw new Error(
+            result?.cancelled
+              ? t('tasks.scanCancelled', 'The scan was cancelled.')
+              : (result?.error || t('tasks.scanFailed', 'The scan did not finish successfully.')),
+          );
+        }
+
+        const fileBytes = getIpcBytes(result.bytes);
+        const fileName = activeQuantity > 1
+          ? appendIndexToFileName(result.fileName, index)
+          : result.fileName;
+
+        scannedFiles.push(new File(
+          [fileBytes],
+          fileName || `scan-${index + 1}.jpg`,
+          {
+            type: result.mimeType || 'image/jpeg',
+            lastModified: Date.now(),
+          },
+        ));
+      }
+
+      onChangeEntry(pickerEntryIndex, { files: scannedFiles });
+      addToast(
+        activeQuantity > 1
+          ? t('tasks.scanManySuccess', { count: activeQuantity, defaultValue: '{{count}} scanned files added' })
+          : t('tasks.scanSuccess', 'Scanned file added'),
+        'success',
+      );
+      closePicker();
+    } catch (scanError) {
+      addToast(scanError.message, 'error');
+    } finally {
+      setScanning(false);
+    }
+  }
+
   const content = (
     <>
       <div className="card-header" style={{ marginBottom: 14 }}>
@@ -38,6 +190,8 @@ export default function DocumentEntriesField({
           const documentOptions = itemsByCategory.get(entry.category_key) || [];
           const selectedFiles = getDocumentEntryFiles(entry);
           const quantity = getDocumentEntryQuantity(entry) || 1;
+          const isUploadReady = Boolean(entry.category_key && entry.document_type_id && quantity);
+
           return (
             <div key={`document-entry-${index}`} className="document-entry-row">
               <div className="document-entry-head">
@@ -61,6 +215,7 @@ export default function DocumentEntriesField({
                     onChange={(event) => onChangeEntry(index, {
                       category_key: event.target.value,
                       document_type_id: '',
+                      files: [],
                     })}
                     disabled={disabled}
                   >
@@ -78,6 +233,7 @@ export default function DocumentEntriesField({
                     value={entry.document_type_id}
                     onChange={(event) => onChangeEntry(index, {
                       document_type_id: event.target.value,
+                      files: [],
                     })}
                     disabled={disabled || !entry.category_key}
                   >
@@ -114,7 +270,8 @@ export default function DocumentEntriesField({
                   </label>
                   <input
                     key={`document-entry-file-${index}-${quantity}`}
-                    className="input"
+                    ref={(node) => setFileInputRef(index, node)}
+                    className="sr-only-file-input"
                     type="file"
                     accept={DOCUMENT_FILE_ACCEPT}
                     multiple={quantity > 1}
@@ -123,6 +280,37 @@ export default function DocumentEntriesField({
                       files: Array.from(event.target.files || []),
                     })}
                   />
+                  <div className="document-entry-upload-row">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => openPicker(index)}
+                      disabled={disabled || !isUploadReady}
+                    >
+                      {selectedFiles.length > 0
+                        ? t('tasks.changeSelectedFiles', 'Change selected files')
+                        : quantity > 1
+                          ? t('tasks.selectFiles', 'Select files')
+                          : t('tasks.selectFile', 'Select file')}
+                    </button>
+                    {selectedFiles.length > 0 ? (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => onChangeEntry(index, { files: [] })}
+                        disabled={disabled}
+                      >
+                        {t('common.clear', 'Clear')}
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="form-hint" style={{ marginTop: 6 }}>
+                    {!isUploadReady
+                      ? t('tasks.completeDocumentBeforeUpload', 'Choose the type, document name, and quantity before adding files.')
+                      : selectedFiles.length > 0
+                        ? t('tasks.filesSelectedCount', { count: selectedFiles.length, defaultValue: '{{count}} file(s) selected' })
+                        : t('tasks.uploadSourceHint', 'Choose files from the computer or scan them from the configured printer.')}
+                  </div>
                   {quantity > 1 ? (
                     <div className="form-hint" style={{ marginTop: 6 }}>
                       {t('tasks.documentMultiFileHint', { count: quantity, defaultValue: `Select ${quantity} files for this document` })}
@@ -153,6 +341,69 @@ export default function DocumentEntriesField({
         {t('tasks.documentEntryHint', 'Each row can represent one document type with a quantity. When the quantity is greater than 1, select the same number of files.')}
       </div>
       {error ? <div className="form-error" style={{ marginTop: 8 }}>{error}</div> : null}
+
+      {pickerEntryIndex !== null ? (
+        <div className="modal-overlay" onClick={closePicker}>
+          <div className="modal" onClick={(event) => event.stopPropagation()} style={{ maxWidth: 560 }}>
+            <div className="modal-header">
+              <div>
+                <div className="modal-title">{t('tasks.chooseUploadSourceTitle', 'Choose how to add the file')}</div>
+                <div className="card-subtitle">
+                  {activeQuantity > 1
+                    ? t('tasks.chooseUploadSourceSubtitleMany', { count: activeQuantity, defaultValue: `Add ${activeQuantity} files for this document.` })
+                    : t('tasks.chooseUploadSourceSubtitle', 'Choose whether this document comes from the computer or directly from the scanner.')}
+                </div>
+              </div>
+              <button className="modal-close" type="button" onClick={closePicker}>✕</button>
+            </div>
+
+            <div className="modal-body document-upload-modal-body">
+              <div className="document-upload-choice">
+                <div>
+                  <strong>{t('tasks.uploadFromComputer', 'Upload from computer')}</strong>
+                  <p>{t('tasks.uploadFromComputerHint', 'Keep the current behavior and choose the file from this PC.')}</p>
+                </div>
+                <button className="btn btn-primary" type="button" onClick={handleComputerUpload} disabled={scanning}>
+                  {t('tasks.selectFromComputer', 'Choose files')}
+                </button>
+              </div>
+
+              <div className="document-upload-choice">
+                <div>
+                  <strong>{t('tasks.scanFromScanner', 'Scan from printer')}</strong>
+                  <p>
+                    {activePreferredScanner?.name
+                      ? t('tasks.scanFromScannerHint', { name: activePreferredScanner.name, defaultValue: `Use the configured scanner: ${activePreferredScanner.name}` })
+                      : t('tasks.scanFromScannerNeedsConfig', 'Choose the scanner first from Settings before using direct scan.')}
+                  </p>
+                  {scannersLoading ? (
+                    <div className="form-hint">{t('tasks.loadingScanners', 'Loading scanners...')}</div>
+                  ) : scanners.length > 0 ? (
+                    <div className="form-hint">
+                      {t('tasks.scannerDetectedCount', { count: scanners.length, defaultValue: '{{count}} scanner(s) detected on this computer' })}
+                    </div>
+                  ) : null}
+                  {scannerError ? <div className="form-error" style={{ marginTop: 8 }}>{scannerError}</div> : null}
+                </div>
+                <button
+                  className="btn btn-secondary"
+                  type="button"
+                  onClick={handleScanUpload}
+                  disabled={!canUseScannerCapture || scannersLoading || scanning || !preferredScanner?.id}
+                >
+                  {scanning ? t('tasks.scanning', 'Scanning...') : t('tasks.startScan', 'Start scan')}
+                </button>
+              </div>
+            </div>
+
+            <div className="modal-footer">
+              <button className="btn btn-ghost" type="button" onClick={closePicker} disabled={scanning}>
+                {t('common.cancel')}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </>
   );
 

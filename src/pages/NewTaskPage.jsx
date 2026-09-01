@@ -27,6 +27,10 @@ function isValidAlgerianPhone(value) {
   return /^(0)(5|6|7)\d{8}$/.test(String(value || '').replace(/\s+/g, ''));
 }
 
+function isValidEmail(value) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || '').trim());
+}
+
 function normalizeClientLookupValue(value) {
   return String(value || '').trim().toLowerCase();
 }
@@ -229,7 +233,9 @@ export default function NewTaskPage() {
     if (!form.client_name.trim()) nextErrors.client_name = t('validation.required');
     if (!form.client_phone.trim()) nextErrors.client_phone = t('validation.required');
     else if (!isValidAlgerianPhone(form.client_phone)) nextErrors.client_phone = t('clients.phoneInvalid', 'Use a valid Algerian phone number');
-    if (!form.client_email.trim()) nextErrors.client_email = t('validation.required');
+    if (form.client_email.trim() && !isValidEmail(form.client_email)) {
+      nextErrors.client_email = t('clients.emailInvalid', 'Use a valid email address');
+    }
     if (!form.brought_by.trim()) nextErrors.brought_by = t('validation.required');
     if (!form.deadline) nextErrors.deadline = t('validation.required');
     if (form.total_price === '' || parseFloat(form.total_price) <= 0) nextErrors.total_price = t('tasks.totalPriceRequired');
@@ -243,9 +249,7 @@ export default function NewTaskPage() {
     if (invalidPair) nextErrors.translation_pairs = t('tasks.translationPairsInvalid', 'Every translation pair must use two different supported languages');
 
     const filledDocumentEntries = getFilledDocumentEntries(documentEntries);
-    if (filledDocumentEntries.length === 0) {
-      nextErrors.document_entries = t('tasks.documentEntriesRequired', 'Add at least one document');
-    } else if (documentEntries.some((entry) => hasPartialDocumentEntry(entry))) {
+    if (documentEntries.some((entry) => hasPartialDocumentEntry(entry))) {
       nextErrors.document_entries = t('tasks.documentEntriesIncomplete', 'Each document row needs a type, a document name, a quantity, and at least one file');
     } else if (documentEntries.some((entry) => hasDocumentEntryFileCountMismatch(entry))) {
       nextErrors.document_entries = t('tasks.documentEntriesCountMismatch', 'The number of selected files must match the quantity for each document');
@@ -282,12 +286,14 @@ export default function NewTaskPage() {
       }
       payload.append('translation_pairs', JSON.stringify(form.translation_pairs));
       const expandedDocumentEntries = getExpandedDocumentUploadEntries(documentEntries);
-      payload.append('document_entries', JSON.stringify(
-        expandedDocumentEntries.map((entry) => ({
-          document_type_id: Number(entry.document_type_id),
-        })),
-      ));
-      expandedDocumentEntries.forEach((entry) => payload.append('files', entry.file));
+      if (expandedDocumentEntries.length > 0) {
+        payload.append('document_entries', JSON.stringify(
+          expandedDocumentEntries.map((entry) => ({
+            document_type_id: Number(entry.document_type_id),
+          })),
+        ));
+        expandedDocumentEntries.forEach((entry) => payload.append('files', entry.file));
+      }
 
       const result = await api.createTask(payload);
       addToast(t('tasks.taskCreated'), 'success');
@@ -449,7 +455,7 @@ export default function NewTaskPage() {
                       {errors.client_phone && <div className="form-error">{errors.client_phone}</div>}
                     </div>
                     <div className="form-group">
-                      <label className="form-label">{t('clients.email', 'Email')} *</label>
+                      <label className="form-label">{t('clients.email', 'Email')} {t('common.optional', '(optional)')}</label>
                       <input
                         className={`input${errors.client_email ? ' input-error' : ''}`}
                         disabled={clientFieldsLocked}
@@ -631,8 +637,8 @@ export default function NewTaskPage() {
                 </div>
 
                 <DocumentEntriesField
-                  title={t('tasks.uploadFiles', 'Upload Documents')}
-                  subtitle={t('tasks.documentEntriesSubtitle', 'Choose the type, the exact document, then attach the file for each original')}
+                  title={t('tasks.uploadFilesOptional', 'Upload Documents (Optional)')}
+                  subtitle={t('tasks.documentEntriesOptionalSubtitle', 'You can leave this empty for now and add the originals later from the task details screen.')}
                   entries={documentEntries}
                   categories={documentCatalog.categories}
                   itemsByCategory={documentTypesByCategory}

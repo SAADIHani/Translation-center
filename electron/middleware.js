@@ -19,7 +19,9 @@ function canAccessTask(user, task) {
   if (user.role === 'admin' || user.role === 'reception') return true;
   if (user.role === 'translator') return Number(task.assigned_to) === Number(user.id);
   if (user.role === 'senior') {
-    return Number(task.validated_by) === Number(user.id) || task.status === 'in_review';
+    return Number(task.assigned_to) === Number(user.id)
+      || Number(task.validated_by) === Number(user.id)
+      || task.status === 'in_review';
   }
   return false;
 }

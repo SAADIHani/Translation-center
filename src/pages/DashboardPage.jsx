@@ -44,7 +44,7 @@ export default function DashboardPage() {
 
   // Auto-refresh dashboard on any task event
   useEffect(() => {
-    const events = ['task_created', 'task_updated', 'task_assigned', 'task_submitted', 'task_validated', 'task_returned'];
+    const events = ['task_created', 'task_updated', 'task_assigned', 'task_submitted', 'task_validated', 'task_returned', 'task_deleted'];
     const unsubs = events.map(ev => subscribe(ev, fetchAll));
     return () => unsubs.forEach(fn => fn());
   }, [subscribe, fetchAll]);

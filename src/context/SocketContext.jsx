@@ -62,7 +62,7 @@ export function SocketProvider({ children }) {
 
     socket.on('task_assigned', (data) => {
       if (
-        ['translator', 'admin'].includes(user.role)
+        ['translator', 'senior', 'admin'].includes(user.role)
         && Number(data.assignedTo) === Number(user.id)
       ) {
         addToast(`New task assigned: #${data.taskId}`, 'info');
@@ -99,12 +99,19 @@ export function SocketProvider({ children }) {
 
     socket.on('task_returned', (data) => {
       if (
-        ['translator', 'admin'].includes(user.role)
+        ['translator', 'senior', 'admin'].includes(user.role)
         && Number(data.assignedTo) === Number(user.id)
       ) {
         addToast(`Task #${data.taskId} returned with feedback`, 'warning');
       }
       dispatch('task_returned', data);
+    });
+
+    socket.on('task_deleted', (data) => {
+      if (['admin', 'reception', 'senior'].includes(user.role)) {
+        addToast(`Task #${data.taskId} deleted`, 'warning');
+      }
+      dispatch('task_deleted', data);
     });
 
     return () => socket.disconnect();

@@ -1,10 +1,13 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
+import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
+import { canAccessCaisse } from '../utils/permissions';
 
 export default function ExpenseQuickAction() {
   const { t } = useTranslation();
+  const { user } = useAuth();
   const { addToast } = useSocket();
   const currency = t('common.currency');
   const [open, setOpen] = useState(false);
@@ -14,6 +17,10 @@ export default function ExpenseQuickAction() {
     amount: '',
     note: '',
   });
+
+  if (!canAccessCaisse(user?.role)) {
+    return null;
+  }
 
   async function handleSave() {
     if (!form.label.trim() || !form.amount) {

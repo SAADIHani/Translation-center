@@ -10,11 +10,12 @@ import PaginationControls from '../components/PaginationControls';
 import { getPresetRange, isWithinDateRange, paginate } from '../utils/dateFilters';
 import { summarizeTranslationPairs } from '../utils/translationPairs';
 import { capitalizeFirst } from '../utils/textFormat';
+import { canCreateTasks } from '../utils/permissions';
 
 // Tabs visible per role
 const ADMIN_STATUSES      = ['all','received','advance_paid','assigned','in_progress','in_review','validating','validated','completed','returned','cancelled'];
 const TRANSLATOR_STATUSES = ['all','assigned','in_progress','validating','validated','completed','returned','cancelled'];
-const SENIOR_STATUSES     = ['all','in_review','validating','validated','completed','returned','cancelled'];
+const SENIOR_STATUSES     = ['all','assigned','in_progress','in_review','validating','validated','completed','returned','cancelled'];
 const ASSIGNEE_ALL = 'all';
 const ASSIGNEE_UNASSIGNED = '__unassigned';
 const TASK_FILTERS_STORAGE_KEY = 'tc_tasks_filters_v1';
@@ -54,13 +55,14 @@ function getInitialTaskFilters(searchParams) {
 export default function TasksPage() {
   const { t } = useTranslation();
   const { user } = useAuth();
-  const { subscribe } = useSocket();
+  const { subscribe, addToast } = useSocket();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const currency = t('common.currency');
   const initialFilters = useMemo(() => getInitialTaskFilters(searchParams), []);
   const [tasks, setTasks] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [activeTab, setActiveTab] = useState(initialFilters.activeTab);
   const [search, setSearch] = useState(initialFilters.search);
   const [datePreset, setDatePreset] = useState(initialFilters.datePreset);
@@ -75,19 +77,44 @@ export default function TasksPage() {
     user.role === 'senior'     ? SENIOR_STATUSES :
     ADMIN_STATUSES; // admin + reception
 
-  const fetchTasks = useCallback(() => {
-    setLoading(true);
-    api.getTasks().then(setTasks).catch(() => {}).finally(() => setLoading(false));
-  }, []);
+  const fetchTasks = useCallback(async ({ showLoading = true, notifyError = false } = {}) => {
+    if (showLoading) setLoading(true);
+    try {
+      const data = await api.getTasks();
+      setTasks(data);
+      return true;
+    } catch (error) {
+      if (notifyError) {
+        addToast(error.message || t('common.loadError'), 'error');
+      }
+      return false;
+    } finally {
+      if (showLoading) setLoading(false);
+    }
+  }, [addToast, t]);
 
   useEffect(() => { fetchTasks(); }, [fetchTasks]);
 
   // Auto-refresh on any task-related socket event
   useEffect(() => {
-    const events = ['task_assigned', 'task_updated', 'task_created', 'task_submitted', 'task_claimed', 'task_validated', 'task_returned'];
-    const unsubs = events.map(ev => subscribe(ev, fetchTasks));
+    const events = ['task_assigned', 'task_updated', 'task_created', 'task_submitted', 'task_claimed', 'task_validated', 'task_returned', 'task_deleted'];
+    const unsubs = events.map((eventName) => subscribe(eventName, () => {
+      fetchTasks({ showLoading: false });
+    }));
     return () => unsubs.forEach(fn => fn());
   }, [subscribe, fetchTasks]);
+
+  async function handleRefresh() {
+    setRefreshing(true);
+    try {
+      const ok = await fetchTasks({ showLoading: false, notifyError: true });
+      if (ok) {
+        addToast(t('tasks.listRefreshed', 'Task list refreshed'), 'success');
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   useEffect(() => {
     if (searchParams.get('overdue') || !initialFilters.showOverdueOnly) return;
@@ -226,6 +253,9 @@ export default function TasksPage() {
       <div className="topbar tasks-topbar">
         <span className="topbar-title">{t('nav.tasks')}</span>
         <div className="topbar-actions tasks-topbar-actions">
+          <button className="btn btn-ghost btn-sm" onClick={handleRefresh} disabled={refreshing}>
+            ↻ {refreshing ? t('common.loading') : t('common.refresh')}
+          </button>
           <label className={`task-overdue-toggle${showOverdueOnly ? ' active' : ''}`}>
             <input
               className="task-overdue-toggle-checkbox"
@@ -246,7 +276,7 @@ export default function TasksPage() {
               onChange={e => setSearch(e.target.value)}
             />
           </div>
-          {(user.role === 'admin' || user.role === 'reception') && (
+          {canCreateTasks(user.role) && (
             <button className="btn btn-primary" onClick={() => navigate('/tasks/new')}>
               + {t('nav.newTask')}
             </button>

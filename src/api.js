@@ -137,6 +137,7 @@ export const api = {
   completeTask: (id, data) => request('PATCH', `/tasks/${id}/complete`, data),
   returnTask: (id, feedback) => request('PATCH', `/tasks/${id}/return`, { feedback }),
   cancelTask: (id, reason) => request('PATCH', `/tasks/${id}/cancel`, { reason }),
+  deleteTask: (id, password) => request('DELETE', `/tasks/${id}`, { password }),
   uploadTranslation: (id, formData) => request('POST', `/tasks/${id}/upload-translation`, formData, true),
   prepareTranslation: (id) => request('POST', `/tasks/${id}/prepare-translation`),
   getTranslationAbsPath: (id) => request('GET', `/tasks/${id}/translation-abspath`),

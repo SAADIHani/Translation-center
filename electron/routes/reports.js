@@ -168,7 +168,7 @@ router.get('/export', async (req, res) => {
         { header: 'Total Paid (DA)', key: 'credited_paid', width: 16 },
         { header: 'Assigned To', key: 'assigned_to_name', width: 18 },
         { header: 'Validated By', key: 'validated_by_name', width: 18 },
-        { header: 'Deadline', key: 'deadline', width: 20 },
+        { header: 'Pickup Date', key: 'deadline', width: 20 },
         { header: 'Created', key: 'created_at', width: 20 },
       ];
       sheet.getRow(1).font = { bold: true };
@@ -211,7 +211,7 @@ router.get('/export', async (req, res) => {
       doc.moveDown(0.5);
 
       const cols = [40, 130, 140, 80, 90, 100, 100, 100, 100];
-      const headers = ['#', 'Client', 'Languages', 'Status', 'Total Paid', 'Assigned', 'Validated By', 'Deadline', 'Created'];
+      const headers = ['#', 'Client', 'Languages', 'Status', 'Total Paid', 'Assigned', 'Validated By', 'Pickup Date', 'Created'];
       let x = doc.page.margins.left;
       const headerY = doc.y;
 

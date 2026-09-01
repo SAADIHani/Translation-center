@@ -1,4 +1,5 @@
 const router = require('express').Router();
+const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -23,7 +24,7 @@ const {
 
 router.use(requireAuth);
 
-const ALLOWED_EXTENSIONS = new Set(['.docx', '.doc', '.pdf', '.txt', '.odt', '.html', '.htm']);
+const ALLOWED_EXTENSIONS = new Set(['.docx', '.doc', '.pdf', '.txt', '.odt', '.html', '.htm', '.jpg', '.jpeg', '.png', '.tif', '.tiff']);
 
 function ensureTempDir() {
   const tmpDir = path.join(DATA_DIR, 'tmp');
@@ -221,7 +222,7 @@ function taskSelectSql(extraWhere = '') {
 }
 
 function isAssignableTaskWorker(user) {
-  return ['translator', 'admin'].includes(user?.role);
+  return ['translator', 'senior', 'admin'].includes(user?.role);
 }
 
 function canWorkAssignedTask(user, task) {
@@ -237,6 +238,64 @@ function getActingWorkerId(user, task) {
 }
 
 const REASSIGNABLE_TASK_STATUSES = new Set(['advance_paid', 'assigned', 'in_progress', 'returned']);
+
+function getWorkerRoleLabel(role) {
+  if (role === 'senior') return 'Senior translator';
+  if (role === 'admin') return 'Admin';
+  return 'Translator';
+}
+
+function pruneEmptyDirectories(startPath, stopPath) {
+  const resolvedStop = path.resolve(stopPath);
+  let currentPath = path.resolve(startPath || '');
+
+  while (currentPath.startsWith(resolvedStop) && currentPath !== resolvedStop) {
+    if (!fs.existsSync(currentPath)) {
+      currentPath = path.dirname(currentPath);
+      continue;
+    }
+
+    let entries = [];
+    try {
+      entries = fs.readdirSync(currentPath);
+    } catch (_) {
+      break;
+    }
+
+    if (entries.length > 0) break;
+    try {
+      fs.rmdirSync(currentPath);
+    } catch (_) {
+      break;
+    }
+    currentPath = path.dirname(currentPath);
+  }
+}
+
+function deleteTaskFilesFromDisk(db, taskId) {
+  const files = db.prepare('SELECT file_path FROM task_files WHERE task_id=?').all(taskId);
+  const storageRoot = getDataAbsolutePath('storage');
+  const countOtherReferences = db.prepare('SELECT COUNT(*) as c FROM task_files WHERE file_path=? AND task_id<>?');
+
+  files.forEach((file) => {
+    const filePath = String(file?.file_path || '').trim();
+    if (!filePath) return;
+
+    const otherRefs = countOtherReferences.get(filePath, taskId);
+    if ((otherRefs?.c || 0) > 0) return;
+
+    const absPath = getDataAbsolutePath(filePath);
+    if (!fs.existsSync(absPath)) return;
+
+    try {
+      fs.unlinkSync(absPath);
+    } catch (_) {
+      return;
+    }
+
+    pruneEmptyDirectories(path.dirname(absPath), storageRoot);
+  });
+}
 
 function formatMoneyAmount(amount) {
   return Number(amount || 0).toLocaleString('en-US', {
@@ -320,9 +379,12 @@ router.get('/', (req, res) => {
 
   // Seniors: only tasks they are related to (validated_by = them OR unclaimed in_review)
   if (role === 'senior') {
-    sql += ` AND (t.validated_by = ? OR (t.status = 'in_review' AND (t.validated_by IS NULL OR t.validated_by = ?)))
-             AND t.status IN ('in_review','validating','validated','returned','cancelled')`;
-    params.push(userId, userId);
+    sql += ` AND (
+      (t.assigned_to = ? AND t.status IN ('assigned','in_progress','in_review','validating','validated','completed','returned','cancelled'))
+      OR (t.validated_by = ? AND t.status IN ('in_review','validating','validated','completed','returned','cancelled'))
+      OR (t.status = 'in_review' AND (t.validated_by IS NULL OR t.validated_by = ?))
+    )`;
+    params.push(userId, userId, userId);
   }
 
   // Admin and reception: see all tasks (no extra filter)
@@ -385,7 +447,7 @@ router.get('/:id', (req, res) => {
   res.json({ ...task, client, files, history, feedbacks, payments });
 });
 
-// POST /api/tasks — create task with file upload
+// POST /api/tasks — create task with optional file upload
 router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file', maxCount: 1 }]), (req, res) => {
   try {
     const {
@@ -488,25 +550,24 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
     db.prepare('UPDATE tasks SET storage_path=? WHERE id=?').run(storagePath, taskId);
 
     const uploadedFiles = getUploadedOriginalFiles(req);
-    if (uploadedFiles.length === 0) {
-      return res.status(400).json({ error: 'At least one original document is required' });
-    }
-    const documentEntries = resolveDocumentEntries(db, req.body?.document_entries, uploadedFiles.length);
-    const takenNames = new Set();
-    uploadedFiles.forEach((file, index) => {
-      const safeName = makeSafeFileName(file.originalname, takenNames);
-      const destPath = path.join(originalFolder.absPath, safeName);
-      fs.renameSync(file.path, destPath);
+    if (uploadedFiles.length > 0) {
+      const documentEntries = resolveDocumentEntries(db, req.body?.document_entries, uploadedFiles.length);
+      const takenNames = new Set();
+      uploadedFiles.forEach((file, index) => {
+        const safeName = makeSafeFileName(file.originalname, takenNames);
+        const destPath = path.join(originalFolder.absPath, safeName);
+        fs.renameSync(file.path, destPath);
 
-      insertOriginalTaskFile(db, {
-        taskId,
-        storagePath: joinRelativeStoragePath(originalFolder.filePath, safeName),
-        fileName: safeName,
-        uploadedBy: req.user.id,
-        uploadedAt: now,
-        documentType: documentEntries[index],
+        insertOriginalTaskFile(db, {
+          taskId,
+          storagePath: joinRelativeStoragePath(originalFolder.filePath, safeName),
+          fileName: safeName,
+          uploadedBy: req.user.id,
+          uploadedAt: now,
+          documentType: documentEntries[index],
+        });
       });
-    });
+    }
 
     db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
       .run(taskId, req.user.id, null, 'received', `Task created (${summarizeTranslationPairs(translationPairs)})`, now);
@@ -760,7 +821,7 @@ router.patch('/:id/assign', (req, res) => {
     return res.status(400).json({ error: 'Selected worker is unavailable' });
   }
   if (!isAssignableTaskWorker(assignee)) {
-    return res.status(400).json({ error: 'Task can only be assigned to a translator or admin' });
+    return res.status(400).json({ error: 'Task can only be assigned to a translator, senior translator, or admin' });
   }
 
   const now = new Date().toISOString();
@@ -807,7 +868,7 @@ router.patch('/:id/start', (req, res) => {
       'in_progress',
       req.user.role === 'admin'
         ? (Number(task.assigned_to) === Number(req.user.id) ? 'Admin started work' : 'Admin took over task and started work')
-        : 'Translator started work',
+        : `${getWorkerRoleLabel(req.user.role)} started work`,
       now,
     );
 
@@ -834,7 +895,7 @@ router.patch('/:id/rework', (req, res) => {
       'in_progress',
       req.user.role === 'admin'
         ? (Number(task.assigned_to) === Number(req.user.id) ? 'Admin resumed work after feedback' : 'Admin took over task and resumed work after feedback')
-        : 'Translator resumed work after feedback',
+        : `${getWorkerRoleLabel(req.user.role)} resumed work after feedback`,
       now,
     );
 
@@ -1215,6 +1276,60 @@ router.patch('/:id/cancel', (req, res) => {
 
   req.io.emit('task_updated', { taskId: task.id, status: 'cancelled' });
   res.json({ ok: true, refundCreated, refundAmount: refundCreated ? task.advance_amount : 0 });
+});
+
+router.delete('/:id', (req, res) => {
+  if (req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Admin only' });
+  }
+
+  const password = String(req.body?.password || '');
+  if (!password) {
+    return res.status(400).json({ error: 'Admin password is required' });
+  }
+
+  let passwordValid = false;
+  try {
+    passwordValid = bcrypt.compareSync(password, req.user.password_hash || '');
+  } catch (error) {
+    console.error('[tasks] delete password check failed:', error);
+    return res.status(500).json({ error: 'Could not verify the admin password' });
+  }
+
+  if (!passwordValid) {
+    return res.status(401).json({ error: 'Admin password is incorrect' });
+  }
+
+  const db = getDb();
+  const task = db.prepare('SELECT id, client_name, storage_path FROM tasks WHERE id=?').get(req.params.id);
+  if (!task) return res.status(404).json({ error: 'Not found' });
+
+  try {
+    deleteTaskFilesFromDisk(db, task.id);
+
+    const deleteTaskRecords = db.transaction((taskId) => {
+      db.prepare('DELETE FROM alerts WHERE task_id=?').run(taskId);
+      db.prepare('DELETE FROM feedback WHERE task_id=?').run(taskId);
+      db.prepare('DELETE FROM refunds WHERE task_id=?').run(taskId);
+      db.prepare('DELETE FROM payments WHERE task_id=?').run(taskId);
+      db.prepare('DELETE FROM task_history WHERE task_id=?').run(taskId);
+      db.prepare('DELETE FROM task_translation_pairs WHERE task_id=?').run(taskId);
+      db.prepare('DELETE FROM task_files WHERE task_id=?').run(taskId);
+      db.prepare('DELETE FROM tasks WHERE id=?').run(taskId);
+    });
+
+    deleteTaskRecords(task.id);
+
+    if (task.storage_path) {
+      pruneEmptyDirectories(getDataAbsolutePath(task.storage_path), getDataAbsolutePath('storage'));
+    }
+
+    req.io.emit('task_deleted', { taskId: task.id, clientName: task.client_name });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[tasks] delete failed:', error);
+    res.status(500).json({ error: error.message });
+  }
 });
 
 // GET /api/tasks/:id/translation-abspath

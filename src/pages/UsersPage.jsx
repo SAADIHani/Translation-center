@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useSocket } from '../context/SocketContext';
+import PasswordInput from '../components/PasswordInput';
 
 const ROLES = ['translator', 'senior', 'reception', 'admin'];
 
@@ -241,7 +242,7 @@ export default function UsersPage() {
 
               <div className="form-group">
                 <label className="form-label">{t('users.password')} {editUser ? t('users.passwordOptional') : '*'}</label>
-                <input className={`input${errors.password ? ' input-error' : ''}`} type="password"
+                <PasswordInput className={`input${errors.password ? ' input-error' : ''}`}
                   placeholder={editUser ? t('users.passwordLeaveBlank') : ''}
                   value={form.password} onChange={e => setField('password', e.target.value)} />
                 {errors.password && <div className="form-error">{errors.password}</div>}

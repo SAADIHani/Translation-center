@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Open system file-picker dialog
   openFile: (filters) => ipcRenderer.invoke('dialog:openFile', filters),
+  listScanners: () => ipcRenderer.invoke('scanner:list'),
+  scanDocument: (options) => ipcRenderer.invoke('scanner:scan', options),
 
   // Open a file in an available desktop editor/viewer
   openInWord: (absPath) => ipcRenderer.invoke('shell:openFile', absPath),

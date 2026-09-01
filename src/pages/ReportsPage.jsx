@@ -28,7 +28,7 @@ const CHART_COLORS = ['#6366f1', '#10b981', '#f59e0b', '#ef4444', '#06b6d4', '#8
 
 export default function ReportsPage() {
   const { t } = useTranslation();
-  const { addToast } = useSocket();
+  const { addToast, subscribe } = useSocket();
   const currency = t('common.currency');
 
   const [overview, setOverview] = useState(null);
@@ -51,6 +51,11 @@ export default function ReportsPage() {
       api.getReportByPeriod(from, to).then(setByPeriod).catch(() => {});
     }
   }, [from, to]);
+  useEffect(() => {
+    const events = ['task_created', 'task_updated', 'task_deleted', 'task_assigned', 'task_submitted', 'task_validated', 'task_returned'];
+    const unsubs = events.map((eventName) => subscribe(eventName, fetchAll));
+    return () => unsubs.forEach((unsub) => unsub());
+  }, [subscribe, from, to]);
 
   function fetchAll() {
       setLoading(true);

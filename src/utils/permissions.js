@@ -15,7 +15,7 @@ export function canCreateTasks(role) {
 }
 
 export function canAccessCaisse(role) {
-  return role === 'admin';
+  return ['admin', 'reception', 'senior'].includes(role);
 }
 
 export function canUseValidationQueue(role) {

@@ -507,6 +507,206 @@ async function openDocumentPath(absPath) {
   return { error: err || null };
 }
 
+function runPowerShellCommand(script) {
+  return new Promise((resolve) => {
+    if (!isWindows) {
+      resolve({ ok: false, error: 'Direct scanner capture is available only on Windows.' });
+      return;
+    }
+
+    const child = spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      script,
+    ], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let stdout = '';
+    let stderr = '';
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString();
+    });
+
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+
+    child.on('error', (error) => {
+      resolve({ ok: false, error: error.message, stdout, stderr });
+    });
+
+    child.on('close', (code) => {
+      if (code !== 0) {
+        resolve({
+          ok: false,
+          error: stderr.trim() || `PowerShell exited with code ${code}`,
+          stdout,
+          stderr,
+        });
+        return;
+      }
+
+      resolve({ ok: true, stdout, stderr });
+    });
+  });
+}
+
+function toPowerShellString(value) {
+  return `'${String(value || '').replace(/'/g, "''")}'`;
+}
+
+async function listAvailableScanners() {
+  if (!isWindows) {
+    return {
+      ok: true,
+      supported: false,
+      scanners: [],
+      message: 'Direct scanner capture is available only in the Windows desktop app.',
+    };
+  }
+
+  const script = `
+    $items = @()
+    try {
+      $manager = New-Object -ComObject WIA.DeviceManager
+      foreach ($info in $manager.DeviceInfos) {
+        try {
+          if ([int]$info.Type -ne 1) { continue }
+          $name = ''
+          try { $name = [string]$info.Properties['Name'].Value } catch { $name = [string]$info.DeviceID }
+          $items += [pscustomobject]@{
+            id = [string]$info.DeviceID
+            name = $name
+          }
+        } catch {}
+      }
+    } catch {}
+    [pscustomobject]@{ scanners = $items } | ConvertTo-Json -Compress -Depth 4
+  `;
+
+  const result = await runPowerShellCommand(script);
+  if (!result.ok) {
+    return {
+      ok: false,
+      supported: true,
+      scanners: [],
+      error: result.error,
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(result.stdout || '{}');
+    return {
+      ok: true,
+      supported: true,
+      scanners: Array.isArray(parsed.scanners) ? parsed.scanners : [],
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      supported: true,
+      scanners: [],
+      error: error.message,
+    };
+  }
+}
+
+async function scanFromConfiguredScanner({ scannerId, scannerName } = {}) {
+  if (!isWindows) {
+    return { ok: false, error: 'Direct scanner capture is available only on Windows.' };
+  }
+
+  if (!scannerId) {
+    return { ok: false, error: 'Choose a scanner first in Settings.' };
+  }
+
+  const script = `
+    $scannerId = ${toPowerShellString(scannerId)}
+    $scannerName = ${toPowerShellString(scannerName)}
+    $format = '{B96B3CAE-0728-11D3-9D7B-0000F81EF32E}'
+    try {
+      $manager = New-Object -ComObject WIA.DeviceManager
+      $deviceInfo = $null
+      foreach ($info in $manager.DeviceInfos) {
+        if ([string]$info.DeviceID -eq $scannerId) {
+          $deviceInfo = $info
+          break
+        }
+      }
+      if ($null -eq $deviceInfo) {
+        throw "The configured scanner was not found: $scannerName"
+      }
+
+      $device = $deviceInfo.Connect()
+      $item = $device.Items.Item(1)
+      $dialog = New-Object -ComObject WIA.CommonDialog
+      $image = $dialog.ShowTransfer($item, $format, $false)
+      if ($null -eq $image) {
+        [pscustomobject]@{ cancelled = $true } | ConvertTo-Json -Compress
+        exit 0
+      }
+
+      $tempPath = Join-Path $env:TEMP ('tradexa-scan-' + [guid]::NewGuid().ToString() + '.jpg')
+      $image.SaveFile($tempPath)
+      [pscustomobject]@{
+        cancelled = $false
+        path = $tempPath
+        fileName = [System.IO.Path]::GetFileName($tempPath)
+        mimeType = 'image/jpeg'
+      } | ConvertTo-Json -Compress -Depth 4
+    } catch {
+      $message = $_.Exception.Message
+      if ($message -match 'cancel') {
+        [pscustomobject]@{
+          cancelled = $true
+          error = $message
+        } | ConvertTo-Json -Compress -Depth 4
+        exit 0
+      }
+      Write-Error $message
+      exit 1
+    }
+  `;
+
+  const result = await runPowerShellCommand(script);
+  if (!result.ok) {
+    return { ok: false, error: result.error };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(result.stdout || '{}');
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+
+  if (parsed.cancelled) {
+    return { ok: false, cancelled: true, error: parsed.error || 'The scan was cancelled.' };
+  }
+
+  if (!parsed.path || !fs.existsSync(parsed.path)) {
+    return { ok: false, error: 'The scanned file could not be read.' };
+  }
+
+  try {
+    const bytes = fs.readFileSync(parsed.path);
+    return {
+      ok: true,
+      fileName: parsed.fileName || path.basename(parsed.path),
+      mimeType: parsed.mimeType || 'image/jpeg',
+      bytes,
+    };
+  } finally {
+    try { fs.unlinkSync(parsed.path); } catch (_) {}
+  }
+}
+
 function escapeHtml(value) {
   return String(value || '')
     .replace(/&/g, '&amp;')
@@ -1185,6 +1385,14 @@ ipcMain.handle('dialog:openFile', async (_event, filters) => {
     filters: filters || [{ name: 'Documents', extensions: ['pdf', 'docx', 'doc'] }],
   });
   return result;
+});
+
+ipcMain.handle('scanner:list', async () => {
+  return listAvailableScanners();
+});
+
+ipcMain.handle('scanner:scan', async (_event, options) => {
+  return scanFromConfiguredScanner(options);
 });
 
 // ── IPC: open a document in an available editor, with OS fallback

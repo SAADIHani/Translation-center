@@ -7,6 +7,7 @@ const { requireAuth, requireStrictAdmin } = require('../middleware');
 const {
   attachTranslationPairs,
   ensureClientMasterDocument,
+  getDataAbsolutePath,
   rebuildClientMasterDocument,
   upsertClient,
 } = require('../taskHelpers');
@@ -139,7 +140,7 @@ router.delete('/:id', (req, res) => {
   db.prepare('DELETE FROM clients WHERE id=?').run(client.id);
 
   if (client.master_document_path) {
-    const absPath = path.join(DATA_DIR, client.master_document_path);
+    const absPath = getDataAbsolutePath(client.master_document_path);
     if (fs.existsSync(absPath)) {
       try { fs.unlinkSync(absPath); } catch (_) {}
     }

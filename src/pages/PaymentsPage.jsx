@@ -31,14 +31,15 @@ export default function PaymentsPage() {
 
   // Auto-refresh on payment-related task events
   useEffect(() => {
-    const unsub = subscribe('task_updated', fetchPayments);
-    return () => unsub();
+    const events = ['task_updated', 'task_deleted'];
+    const unsubs = events.map((eventName) => subscribe(eventName, fetchPayments));
+    return () => unsubs.forEach((unsub) => unsub());
   }, [subscribe, fetchPayments]);
 
   const filtered = payments.filter(p => {
-    if (!search) return true;
     const q = search.toLowerCase();
     const matchesSearch = (
+      !q ||
       String(p.task_id).includes(q) ||
       (p.client_name || '').toLowerCase().includes(q) ||
       (p.confirmed_by_name || '').toLowerCase().includes(q)

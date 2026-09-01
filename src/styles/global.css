@@ -1013,6 +1013,56 @@ button, input, select, textarea { font: inherit; }
   width: 100%;
 }
 
+.scanner-option-list {
+  display: grid;
+  gap: 12px;
+}
+
+.scanner-option-card {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 1px solid rgba(122,163,196,0.16);
+  background: var(--surface-card-soft);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+}
+
+.scanner-option-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(20,108,120,0.28);
+  box-shadow: 0 10px 24px rgba(20,108,120,0.08);
+}
+
+.scanner-option-card.is-selected {
+  border-color: rgba(34,197,94,0.3);
+  box-shadow: inset 0 0 0 1px rgba(34,197,94,0.18);
+}
+
+.scanner-option-copy {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.scanner-option-copy strong {
+  font-size: 14px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.scanner-option-copy span {
+  font-size: 11px;
+  color: var(--text-3);
+  word-break: break-word;
+}
+
 .settings-system-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1356,6 +1406,8 @@ button, input, select, textarea { font: inherit; }
   background: var(--green-soft);
 }
 .task-workflow-danger {
+  display: grid;
+  gap: 10px;
   padding-top: 14px;
   border-top: 1px solid var(--border);
 }
@@ -1365,6 +1417,62 @@ button, input, select, textarea { font: inherit; }
   background: var(--red-soft);
   color: var(--red);
   border: 1px solid rgba(239,68,68,0.3);
+}
+.task-delete-trigger {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 12px 14px;
+  border-radius: 18px;
+  border: 1px solid rgba(255,106,99,0.22);
+  background:
+    radial-gradient(circle at top left, rgba(255,255,255,0.2), transparent 42%),
+    linear-gradient(135deg, rgba(255,106,99,0.14), rgba(255,154,77,0.08));
+  color: var(--text-1);
+  box-shadow: 0 14px 26px rgba(127, 29, 29, 0.08);
+}
+.task-delete-trigger:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: rgba(255,106,99,0.34);
+  box-shadow: 0 18px 30px rgba(127, 29, 29, 0.14);
+}
+.task-delete-trigger:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 4px rgba(255,106,99,0.16),
+    0 18px 30px rgba(127, 29, 29, 0.14);
+}
+.task-delete-trigger-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 14px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff7f5;
+  background: linear-gradient(145deg, #ff6a63, #d9485f);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.28),
+    0 12px 22px rgba(217, 72, 95, 0.28);
+}
+.task-delete-trigger-icon svg {
+  width: 18px;
+  height: 18px;
+}
+.task-delete-trigger-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+.task-delete-trigger-copy strong {
+  font-size: 13px;
+  line-height: 1.2;
+}
+.task-delete-trigger-copy small {
+  font-size: 11px;
+  color: var(--text-2);
+  line-height: 1.35;
 }
 .task-modal-summary {
   display: grid;
@@ -1493,6 +1601,47 @@ button, input, select, textarea { font: inherit; }
 .input[type="select"], .form-select, select.input { cursor: pointer; }
 .form-hint { font-size: 11px; color: var(--text-3); }
 .form-error { font-size: 11px; color: var(--red); margin-top: 2px; }
+.password-input-wrap {
+  position: relative;
+}
+
+.password-input-wrap .input,
+.password-input-wrap .form-input {
+  padding-right: 48px;
+}
+
+.password-toggle-btn {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 150ms ease, background 150ms ease;
+}
+
+.password-toggle-btn:hover:not(:disabled) {
+  color: var(--accent);
+  background: rgba(20,108,120,0.08);
+}
+
+.password-toggle-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.password-toggle-btn svg {
+  width: 18px;
+  height: 18px;
+}
 .input-capitalize-first,
 .text-capitalize-first {
   text-transform: capitalize;
@@ -1891,6 +2040,25 @@ tr:hover td { background: var(--surface-hover); }
   gap: 12px;
 }
 
+.sr-only-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.document-entry-upload-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .document-entry-files {
   display: grid;
   gap: 8px;
@@ -1907,6 +2075,35 @@ tr:hover td { background: var(--surface-hover); }
   border: 1px solid rgba(122,163,196,0.14);
   color: var(--text-2);
   font-size: 12px;
+}
+
+.document-upload-modal-body {
+  display: grid;
+  gap: 14px;
+}
+
+.document-upload-choice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 16px 18px;
+  border-radius: 18px;
+  border: 1px solid rgba(122,163,196,0.16);
+  background: var(--surface-card-soft);
+}
+
+.document-upload-choice strong {
+  display: block;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.document-upload-choice p {
+  margin-top: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .client-list-item {
@@ -2030,6 +2227,69 @@ tr:hover td { background: var(--surface-hover); }
   border-top: 1px solid var(--border);
 }
 .modal-title { font-size: 16px; font-weight: 700; }
+.task-delete-modal-body {
+  display: grid;
+  gap: 14px;
+}
+.task-delete-modal-alert {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  padding: 18px;
+  border-radius: 22px;
+  border: 1px solid rgba(255,106,99,0.22);
+  background:
+    radial-gradient(circle at top left, rgba(255,255,255,0.26), transparent 42%),
+    linear-gradient(180deg, rgba(255,106,99,0.16), rgba(255,154,77,0.08));
+}
+.task-delete-modal-badge {
+  width: 46px;
+  height: 46px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  color: #fff7f5;
+  background: linear-gradient(145deg, #ff6a63, #d9485f);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.28),
+    0 16px 26px rgba(217, 72, 95, 0.22);
+}
+.task-delete-modal-badge svg {
+  width: 20px;
+  height: 20px;
+}
+.task-delete-modal-copy {
+  display: grid;
+  gap: 4px;
+}
+.task-delete-modal-kicker {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #9a3412;
+}
+.task-delete-modal-copy p {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.task-delete-task-panel {
+  border-color: rgba(255,106,99,0.16);
+}
+.task-delete-confirm-btn {
+  border: 1px solid rgba(255,106,99,0.28);
+  background: linear-gradient(135deg, #ff6a63, #d9485f);
+  box-shadow: 0 16px 30px rgba(217, 72, 95, 0.28);
+}
+.task-delete-confirm-btn:hover:not(:disabled) {
+  opacity: 1;
+  box-shadow: 0 20px 34px rgba(217, 72, 95, 0.34);
+}
+.task-delete-confirm-btn svg {
+  width: 16px;
+  height: 16px;
+}
 @keyframes modalIn {
   from { opacity: 0; transform: scale(0.96) translateY(6px); }
   to   { opacity: 1; transform: scale(1) translateY(0); }

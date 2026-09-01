@@ -39,7 +39,7 @@ export default function ValidationQueuePage() {
 
   // Auto-refresh when tasks change via socket
   useEffect(() => {
-    const events = ['task_submitted', 'task_claimed', 'task_validated', 'task_returned', 'task_updated'];
+    const events = ['task_submitted', 'task_claimed', 'task_validated', 'task_returned', 'task_updated', 'task_deleted'];
     const unsubs = events.map(ev => subscribe(ev, fetchQueue));
     return () => unsubs.forEach(fn => fn());
   }, [subscribe, fetchQueue]);
