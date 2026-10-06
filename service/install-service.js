@@ -25,11 +25,17 @@ const { execSync } = require('child_process');
 const { Service } = require('node-windows');
 
 const SERVICE_NAME = 'TranslationCenterService';
+// node-windows generates this internal Windows service ID from SERVICE_NAME.
+// sc.exe requires the ID; services.msc displays SERVICE_NAME instead.
+const SERVICE_ID = 'translationcenterservice.exe';
 const APP_EXECUTABLE_NAME = 'Tradexa';
 const SERVICE_DESC = 'Tradexa backend (LAN server). Provides API and database for desktop clients.';
 const ENTRY_SCRIPT = path.resolve(__dirname, 'index.js');
 const PORT = Number(process.env.TRANSLATION_CENTER_PORT) || 3001;
 const FW_RULE_NAME = 'Tradexa Service (TCP 3001)';
+const PROGRAM_DATA_DIR = process.env.PROGRAMDATA || process.env.ALLUSERSPROFILE || 'C:\\ProgramData';
+const SERVICE_DATA_DIR = path.join(PROGRAM_DATA_DIR, 'TranslationCenter');
+const SERVICE_LOG_DIR = path.join(SERVICE_DATA_DIR, 'logs');
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -37,7 +43,7 @@ function sleep(ms) {
 
 function readServiceState() {
   try {
-    const out = execSync(`sc query "${SERVICE_NAME}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const out = execSync(`sc query "${SERVICE_ID}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     const line = out.split(/\r?\n/).find((entry) => entry.includes('STATE')) || '';
     const match = line.match(/STATE\s*:\s*\d+\s+(\w+)/i);
     return match ? match[1].toUpperCase() : '';
@@ -50,7 +56,7 @@ async function ensureServiceRunning() {
   const state = readServiceState();
   if (state !== 'RUNNING' && state !== 'START_PENDING') {
     try {
-      execSync(`sc start "${SERVICE_NAME}"`, { stdio: 'inherit' });
+      execSync(`sc start "${SERVICE_ID}"`, { stdio: 'inherit' });
     } catch (err) {
       console.warn('[install] sc start failed (continuing):', err.message);
     }
@@ -125,13 +131,13 @@ function addFirewallRule() {
 
 function configureServiceStartup() {
   try {
-    execSync(`sc config "${SERVICE_NAME}" start= auto`, { stdio: 'inherit' });
+    execSync(`sc config "${SERVICE_ID}" start= auto`, { stdio: 'inherit' });
   } catch (err) {
     console.warn('[install] failed to set startup type to automatic:', err.message);
   }
 
   try {
-    execSync(`sc failure "${SERVICE_NAME}" reset= 86400 actions= restart/5000/restart/15000/restart/30000`, { stdio: 'inherit' });
+    execSync(`sc failure "${SERVICE_ID}" reset= 86400 actions= restart/5000/restart/15000/restart/30000`, { stdio: 'inherit' });
   } catch (err) {
     console.warn('[install] failed to configure service recovery:', err.message);
   }
@@ -143,6 +149,7 @@ if (!electronExe) {
   process.exit(1);
 }
 console.log('[install] using runtime:', electronExe);
+fs.mkdirSync(SERVICE_LOG_DIR, { recursive: true });
 
 const svc = new Service({
   name: SERVICE_NAME,
@@ -151,6 +158,12 @@ const svc = new Service({
   // Use the bundled Electron binary in node-mode so native modules
   // (better-sqlite3) match the ABI they were compiled for.
   execPath: electronExe,
+  // Never inherit the NSIS temporary working directory: it is removed when
+  // installation completes and WinSW then cannot launch the service.
+  workingDirectory: path.dirname(electronExe),
+  // LocalSystem can always write here, unlike a per-user installation folder.
+  logpath: SERVICE_LOG_DIR,
+  logmode: 'rotate',
   env: [
     { name: 'TRANSLATION_CENTER_SERVICE_MODE', value: '1' },
     { name: 'TRANSLATION_CENTER_PORT', value: String(PORT) },
@@ -172,7 +185,16 @@ svc.on('install', async () => {
 });
 
 svc.on('alreadyinstalled', async () => {
-  console.log(`[install] service "${SERVICE_NAME}" already installed; restarting`);
+  console.log(`[install] service "${SERVICE_NAME}" already installed; refreshing configuration and restarting`);
+  try {
+    // node-windows treats the presence of its daemon files as "installed" and
+    // otherwise leaves the old XML untouched during upgrades. Refresh it so a
+    // repaired runtime path, environment, working directory, or log path is
+    // actually applied.
+    fs.writeFileSync(path.join(svc.root, `${svc.id}.xml`), svc._xml, 'utf8');
+  } catch (err) {
+    console.warn('[install] failed to refresh service configuration:', err.message);
+  }
   configureServiceStartup();
   addFirewallRule();
   try { svc.restart(); } catch { svc.start(); }

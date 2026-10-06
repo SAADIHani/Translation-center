@@ -36,8 +36,8 @@ export default function ReportsPage() {
   const [byLanguage, setByLanguage] = useState([]);
   const [translatorProd, setTranslatorProd] = useState([]);
   const [seniorProd, setSeniorProd] = useState([]);
-  const [datePreset, setDatePreset] = useState('today');
-  const initialRange = getPresetRange('today');
+  const [datePreset, setDatePreset] = useState('month');
+  const initialRange = getPresetRange('month');
   const [from, setFrom] = useState(initialRange.from);
   const [to, setTo] = useState(initialRange.to);
   const [loading, setLoading] = useState(true);
@@ -198,6 +198,15 @@ export default function ReportsPage() {
           </div>
         )}
 
+        {overview && <div className="card" style={{ marginBottom: 20 }}>
+          <div className="card-title">{t('reports.feeBreakdown')}</div>
+          <div className="form-hint">{t('reports.feeBreakdownHint')}</div>
+          <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', marginTop: 12 }}>
+            <span>{t('tasks.translationFee')}: <strong>{Number(overview.translation_fees || 0).toLocaleString()} {currency}</strong></span>
+            <span>{t('tasks.deliveryFee')}: <strong>{Number(overview.delivery_fees || 0).toLocaleString()} {currency}</strong></span>
+          </div>
+        </div>}
+
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, marginBottom: 20 }}>
 
           {/* Tasks by Period */}
@@ -283,6 +292,7 @@ export default function ReportsPage() {
           {/* Translator Productivity */}
           <div className="card">
             <div className="card-title">{t('reports.translatorProductivity')}</div>
+            <div className="form-hint" style={{ marginBottom: 12 }}>{t('reports.productivityHint')}</div>
             {translatorProd.length > 0 ? (
               <>
               <div className="table-wrap">
@@ -290,7 +300,8 @@ export default function ReportsPage() {
                   <thead>
                     <tr>
                       <th>{t('users.name')}</th>
-                      <th>{t('reports.total')}</th>
+                      <th>{t('reports.tasksDone')}</th>
+                      <th>{t('reports.documentsDone')}</th>
                       <th>{t('reports.validated')}</th>
                       <th>{t('reports.returned')}</th>
                       <th>{t('reports.avgHours')}</th>
@@ -301,6 +312,7 @@ export default function ReportsPage() {
                       <tr key={r.id}>
                         <td className="font-bold">{r.name}</td>
                         <td className="text-sm">{r.total}</td>
+                        <td className="text-sm">{r.documents}{r.uncounted_tasks > 0 && <div className="form-hint">{t('reports.uncountedTasks', { count: r.uncounted_tasks })}</div>}</td>
                         <td className="text-sm" style={{ color: 'var(--green)' }}>{r.validated}</td>
                         <td className="text-sm" style={{ color: 'var(--red)' }}>{r.returned}</td>
                         <td className="text-sm text-muted">{r.avg_hours ? `${r.avg_hours.toFixed(1)}h` : '—'}</td>
@@ -319,6 +331,7 @@ export default function ReportsPage() {
           {/* Senior Productivity */}
           <div className="card">
             <div className="card-title">{t('reports.seniorProductivity')}</div>
+            <div className="form-hint" style={{ marginBottom: 12 }}>{t('reports.reviewProductivityHint')}</div>
             {seniorProd.length > 0 ? (
               <>
               <div className="table-wrap">
@@ -326,14 +339,16 @@ export default function ReportsPage() {
                   <thead>
                     <tr>
                       <th>{t('users.name')}</th>
-                      <th>{t('reports.validated')}</th>
+                      <th>{t('reports.tasksDone')}</th>
+                      <th>{t('reports.documentsDone')}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {pagedSeniorProd.pageItems.map(r => (
                       <tr key={r.id}>
                         <td className="font-bold">{r.name}</td>
-                        <td className="text-sm" style={{ color: 'var(--green)' }}>{r.validated}</td>
+                        <td className="text-sm" style={{ color: 'var(--green)' }}>{r.total}</td>
+                        <td className="text-sm">{r.documents}{r.uncounted_tasks > 0 && <div className="form-hint">{t('reports.uncountedTasks', { count: r.uncounted_tasks })}</div>}</td>
                       </tr>
                     ))}
                   </tbody>

@@ -246,3 +246,25 @@ Si vous souhaitez aller plus loin, voici des fonctionnalités qui peuvent être 
 ---
 
 *Document destiné à présenter les fonctionnalités du logiciel. Pour toute question technique ou demande d'évolution, contacter l'équipe de développement.*
+
+## Documents, recherche et suivi mensuel
+
+- Les traducteurs conservent dans **Tâches** la liste de leurs travaux soumis ou terminés, même après une réattribution. Le filtre **Toutes les dates** permet de retrouver les anciens travaux.
+- La recherche accepte les éléments du nom complet, le numéro de tâche, les noms et types de fichiers, les téléphones, les langues et les notes. Le tri propose les dates croissantes/décroissantes et les noms de A à Z/Z à A.
+- À la création, renseignez le **nombre de documents réels** : deux PDF représentant le recto et le verso d'un document comptent comme un document. Ce nombre ne dépend pas des fichiers importés.
+- Dans **Rapports**, sélectionnez le mois ou une période personnalisée. La productivité de traduction suit la date de soumission, celle de révision la date de validation, même si la tâche est ensuite livrée. Les seniors figurent aussi dans les travaux de traduction. Les soumissions ou validations répétées comptent une fois par personne et tâche, à la dernière date correspondante.
+- Les anciens travaux sans nombre connu sont signalés ; leur nombre de documents peut être renseigné dans les détails de la tâche. Les exports PDF et Excel comprennent les tableaux de productivité.
+
+## Téléphones, numérisation et factures
+
+Les fiches clients et tâches proposent deux téléphones facultatifs. Les mobiles algériens conservent la validation 05/06/07 ; les numéros internationaux utilisent `+` ou `00` suivi de l'indicatif du pays.
+
+La réception peut choisir **Scanner ou importer** après avoir sélectionné le type de document. La numérisation directe nécessite l'application Windows et un scanner compatible détecté ; les fichiers déjà numérisés peuvent être importés sur les autres plateformes.
+
+Les deux formulaires de dépenses permettent de joindre des factures PDF ou images, ou de les numériser dans l'application Windows. Les justificatifs sont téléchargeables dans les détails de la dépense ; l'administrateur peut les ajouter ou les retirer lors d'une modification. Limite : 20 fichiers par envoi, 25 Mo par fichier.
+
+## Frais de livraison et annulation d'une action
+
+À la création, choisissez **Société de livraison**, puis saisissez séparément les frais de traduction du bureau et les frais de livraison. Par exemple, **2 000 DA + 1 000 DA = 3 000 DA** à payer. Les détails et rapports affichent les deux montants séparément.
+
+Dans les détails d'une tâche, **Annuler la dernière action** permet de revenir sur une attribution, un début/reprise de travail, une soumission, une prise en révision, une validation, un retour, une clôture, une annulation de tâche ou une opération de paiement. Chacun peut revenir sur sa propre dernière action ; l'administrateur peut revenir sur celles des autres. Le bouton disparaît si une modification ultérieure empêche un retour sûr. Annuler une clôture supprime son paiement final automatique ; annuler une annulation de tâche retire son remboursement automatique. L'historique garde la trace du retour. La suppression définitive de tâches ou fichiers et les changements de contenu d'un fichier ne font pas partie de ce mécanisme.

@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import InvoiceAttachments, { expenseFormData } from '../components/InvoiceAttachments';
 import { api } from '../api';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
@@ -69,6 +70,8 @@ function ExpenseModal({ expense, readOnly = false, onClose, onSaved, addToast, c
     note: expense?.note || '',
   });
   const [saving, setSaving] = useState(false);
+  const [files, setFiles] = useState([]);
+  const [removedIds, setRemovedIds] = useState([]);
 
   async function handleSave() {
     if (readOnly) return onClose();
@@ -80,10 +83,10 @@ function ExpenseModal({ expense, readOnly = false, onClose, onSaved, addToast, c
     setSaving(true);
     try {
       if (expense?.id) {
-        await api.updateExpense(expense.id, { ...form, label: normalizedLabel, note: normalizedNote });
+        await api.updateExpense(expense.id, expenseFormData({ ...form, label: normalizedLabel, note: normalizedNote }, files, removedIds));
         addToast('Dépense mise à jour', 'success');
       } else {
-        await api.addExpense({ ...form, label: normalizedLabel, note: normalizedNote });
+        await api.addExpense(expenseFormData({ ...form, label: normalizedLabel, note: normalizedNote }, files));
         addToast(t('expenses.added', 'Expense recorded'), 'success');
       }
       onSaved();
@@ -136,6 +139,8 @@ function ExpenseModal({ expense, readOnly = false, onClose, onSaved, addToast, c
               value={form.note} onChange={e => setForm(f => ({ ...f, note: e.target.value }))}
               style={{ resize: 'vertical' }} />
           </div>
+          <InvoiceAttachments files={files} onChange={setFiles} existing={expense?.files || []} expenseId={expense?.id}
+            removedIds={removedIds} onRemoveExisting={id => setRemovedIds(current => [...current, id])} readOnly={readOnly} disabled={saving} />
           {expense && (
             <div className="data-panel">
               <div className="hero-meta-label">Enregistré par</div>
@@ -177,6 +182,7 @@ export default function CaissePage() {
   const [showAddExpense, setShowAddExpense] = useState(false);
   const [expenseModal, setExpenseModal] = useState({ open: false, expense: null, readOnly: false });
   const [search, setSearch] = useState('');
+  const [expenseCategoryFilter, setExpenseCategoryFilter] = useState('all');
   const [deletingId, setDeletingId] = useState(null);
   const [datePreset, setDatePreset] = useState('today');
   const initialRange = getPresetRange('today');
@@ -251,6 +257,7 @@ export default function CaissePage() {
     (!q || (e.label || '').toLowerCase().includes(q) ||
     (e.category || '').toLowerCase().includes(q) ||
     (e.recorded_by_name || '').toLowerCase().includes(q)) &&
+    (expenseCategoryFilter === 'all' || e.category === expenseCategoryFilter) &&
     isWithinDateRange(e.created_at, from, to)
   );
 
@@ -450,11 +457,27 @@ export default function CaissePage() {
             <span style={{ fontWeight: 700, color: 'var(--red)', fontSize: 18 }}>{total.toLocaleString()} {currency}</span>
             <span style={{ marginLeft: 8 }}>· {filteredExpenses.length} dépense{filteredExpenses.length !== 1 ? 's' : ''}</span>
           </div>
-          {canAddExpense ? (
-            <button className="btn btn-primary" onClick={() => setShowAddExpense(true)}>
-              + Nouvelle dépense
-            </button>
-          ) : null}
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+            <select
+              className="input"
+              value={expenseCategoryFilter}
+              onChange={(event) => {
+                setExpenseCategoryFilter(event.target.value);
+                setPage(1);
+              }}
+              style={{ minWidth: 210 }}
+            >
+              <option value="all">Toutes les catégories</option>
+              {EXPENSE_CATEGORIES.map((category) => (
+                <option key={category.value} value={category.value}>{category.label}</option>
+              ))}
+            </select>
+            {canAddExpense ? (
+              <button className="btn btn-primary" onClick={() => setShowAddExpense(true)}>
+                + Nouvelle dépense
+              </button>
+            ) : null}
+          </div>
         </div>
         <div className="card" style={{ padding: 0 }}>
           <>

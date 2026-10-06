@@ -75,7 +75,7 @@ export function SocketProvider({ children }) {
     });
 
     socket.on('task_created', (data) => {
-      if (user.role === 'admin' || user.role === 'reception') {
+      if (['admin', 'reception', 'senior'].includes(user.role)) {
         addToast(`New task received: ${data.clientName}`, 'info');
       }
       dispatch('task_created', data);

@@ -115,6 +115,7 @@ export const api = {
   deleteDocumentType: (id) => request('DELETE', `/document-types/${id}`),
 
   // Tasks
+  undoTaskAction: (id, actionId) => request('PATCH', `/tasks/${id}/undo`, { action_id: actionId }),
   getTasks: (params = {}) => {
     const qs = new URLSearchParams(params).toString();
     return request('GET', `/tasks${qs ? '?' + qs : ''}`);
@@ -124,6 +125,8 @@ export const api = {
   createTask: (formData) => request('POST', '/tasks', formData, true),
   updateTask: (id, data) => request('PUT', `/tasks/${id}`, data),
   uploadOriginals: (id, formData) => request('POST', `/tasks/${id}/upload-originals`, formData, true),
+  updateTaskFile: (taskId, fileId, data) => request('PATCH', `/tasks/${taskId}/files/${fileId}`, data),
+  deleteTaskFile: (taskId, fileId) => request('DELETE', `/tasks/${taskId}/files/${fileId}`),
   confirmPayment: (id, amount, note) => request('PATCH', `/tasks/${id}/confirm-payment`, { amount, note }),
   addTaskPayment: (id, amount, note) => request('PATCH', `/tasks/${id}/add-payment`, { amount, note }),
   updateTaskPayment: (taskId, paymentId, data) => request('PATCH', `/tasks/${taskId}/payments/${paymentId}`, data),
@@ -152,8 +155,8 @@ export const api = {
   getCaissePayments: () => request('GET', '/caisse/payments'),
   getCaisseExpenses: () => request('GET', '/caisse/expenses'),
   getCaisseRefunds: () => request('GET', '/caisse/refunds'),
-  addExpense: (data) => request('POST', '/caisse/expenses', data),
-  updateExpense: (id, data) => request('PUT', `/caisse/expenses/${id}`, data),
+  addExpense: (data) => request('POST', '/caisse/expenses', data, data instanceof FormData),
+  updateExpense: (id, data) => request('PUT', `/caisse/expenses/${id}`, data, data instanceof FormData),
   deleteExpense: (id) => request('DELETE', `/caisse/expenses/${id}`),
 
   // Delivery companies

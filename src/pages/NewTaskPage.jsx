@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useSocket } from '../context/SocketContext';
 import DocumentEntriesField from '../components/DocumentEntriesField';
+import SavedClientPicker from '../components/SavedClientPicker';
 import {
   SUPPORTED_LANGUAGES,
   createEmptyTranslationPair,
@@ -13,19 +14,21 @@ import {
   buildDocumentTypeGroups,
   createEmptyDocumentEntry,
   getExpandedDocumentUploadEntries,
-  getFilledDocumentEntries,
-  hasDocumentEntryFileCountMismatch,
   hasPartialDocumentEntry,
 } from '../utils/documentTypes';
 import {
   formatDeadlineForStorage,
   getTodayDateInputValue,
 } from '../utils/deadlines';
+import {
+  clearNewTaskDraft,
+  readNewTaskDraft,
+  restoreDraftDocumentEntries,
+  writeNewTaskDraft,
+} from '../utils/taskDrafts';
 import { capitalizeFirst } from '../utils/textFormat';
 
-function isValidAlgerianPhone(value) {
-  return /^(0)(5|6|7)\d{8}$/.test(String(value || '').replace(/\s+/g, ''));
-}
+import { isValidPhoneNumber, normalizePhoneNumber } from '../utils/phone';
 
 function isValidEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || '').trim());
@@ -36,7 +39,7 @@ function normalizeClientLookupValue(value) {
 }
 
 function normalizeClientLookupPhone(value) {
-  return String(value || '').replace(/\s+/g, '');
+  return normalizePhoneNumber(value);
 }
 
 function findMatchingClientRecord(clients, { fullName, phone, email }) {
@@ -45,7 +48,7 @@ function findMatchingClientRecord(clients, { fullName, phone, email }) {
   const normalizedFullName = normalizeClientLookupValue(fullName);
 
   if (normalizedPhone) {
-    const matchedByPhone = clients.find((client) => normalizeClientLookupPhone(client.phone) === normalizedPhone);
+    const matchedByPhone = clients.find((client) => [client.phone, client.phone2].some(value => normalizeClientLookupPhone(value) === normalizedPhone));
     if (matchedByPhone) return matchedByPhone;
   }
 
@@ -68,26 +71,42 @@ export default function NewTaskPage() {
   const navigate = useNavigate();
   const currency = t('common.currency');
   const todayLabel = useMemo(() => new Date().toLocaleDateString(), []);
+  const savedDraft = useMemo(() => readNewTaskDraft(), []);
 
   const [clients, setClients] = useState([]);
   const [deliveryCompanies, setDeliveryCompanies] = useState([]);
   const [documentCatalog, setDocumentCatalog] = useState({ categories: [], items: [] });
-  const [clientMode, setClientMode] = useState('new');
-  const [form, setForm] = useState({
-    client_id: '',
-    client_name: '',
-    client_phone: '',
-    client_email: '',
-    brought_by: '',
-    deadline: '',
-    notes: '',
-    total_price: '',
-    completion_recipient_type: 'client',
-    completion_recipient_name: '',
-    completion_delivery_company_id: '',
-    translation_pairs: [createEmptyTranslationPair()],
+  const [clientMode, setClientMode] = useState(() => (savedDraft?.form?.client_id ? 'existing' : 'new'));
+  const [form, setForm] = useState(() => {
+    const draftForm = savedDraft?.form || {};
+    const draftRecipientType = ['client', 'delivery_company', 'email'].includes(draftForm.completion_recipient_type)
+      ? draftForm.completion_recipient_type
+      : 'client';
+
+    return {
+      client_id: '',
+      client_name: '',
+      client_phone: '',
+      client_phone2: '',
+      client_email: '',
+      brought_by: '',
+      deadline: '',
+      notes: '',
+      total_price: '',
+      document_count: '',
+      delivery_fee: '',
+      completion_recipient_name: '',
+      completion_delivery_company_id: '',
+      ...draftForm,
+      completion_recipient_type: draftRecipientType,
+      translation_pairs: Array.isArray(draftForm.translation_pairs) && draftForm.translation_pairs.length > 0
+        ? draftForm.translation_pairs
+        : [createEmptyTranslationPair()],
+    };
   });
-  const [documentEntries, setDocumentEntries] = useState([createEmptyDocumentEntry()]);
+  const [documentEntries, setDocumentEntries] = useState(
+    () => restoreDraftDocumentEntries(savedDraft?.documentEntries) || [createEmptyDocumentEntry()],
+  );
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState({});
 
@@ -96,6 +115,16 @@ export default function NewTaskPage() {
     api.getDeliveryCompanies().then(setDeliveryCompanies).catch(() => {});
     api.getDocumentTypes().then(setDocumentCatalog).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (savedDraft?.updatedAt) {
+      addToast(t('tasks.draftRestored', 'Unsaved task draft restored'), 'info');
+    }
+  }, [addToast, savedDraft?.updatedAt, t]);
+
+  useEffect(() => {
+    writeNewTaskDraft({ form, documentEntries });
+  }, [form, documentEntries]);
 
   useEffect(() => {
     if (clients.length === 0) {
@@ -121,9 +150,6 @@ export default function NewTaskPage() {
   );
   const isExistingClientMode = clientMode === 'existing' && sortedClients.length > 0;
   const clientFieldsLocked = isExistingClientMode && !form.client_id;
-  const availableClientLabel = sortedClients.length === 1
-    ? t('clients.availableCountOne', '1 saved client available')
-    : t('clients.availableCountMany', { count: sortedClients.length, defaultValue: '{{count}} saved clients available' });
   const matchedClient = useMemo(() => (
     isExistingClientMode
       ? selectedClient
@@ -153,6 +179,7 @@ export default function NewTaskPage() {
       client_id: '',
       client_name: '',
       client_phone: '',
+      client_phone2: '',
       client_email: '',
     }));
     setErrors((current) => ({
@@ -197,6 +224,7 @@ export default function NewTaskPage() {
       client_id: clientId,
       client_name: client?.full_name || '',
       client_phone: client?.phone || '',
+      client_phone2: client?.phone2 || '',
       client_email: client?.email || '',
     }));
     setErrors((current) => ({
@@ -231,13 +259,16 @@ export default function NewTaskPage() {
     const nextErrors = {};
     if (isExistingClientMode && !form.client_id) nextErrors.client_id = t('validation.required');
     if (!form.client_name.trim()) nextErrors.client_name = t('validation.required');
-    if (!form.client_phone.trim()) nextErrors.client_phone = t('validation.required');
-    else if (!isValidAlgerianPhone(form.client_phone)) nextErrors.client_phone = t('clients.phoneInvalid', 'Use a valid Algerian phone number');
+    if (form.client_phone.trim() && !isValidPhoneNumber(form.client_phone)) {
+      nextErrors.client_phone = t('clients.phoneInvalid', 'Use a valid Algerian phone number');
+    }
+    if (form.client_phone2.trim() && !isValidPhoneNumber(form.client_phone2)) nextErrors.client_phone2 = t('clients.phoneInvalid');
+    if (!Number.isSafeInteger(Number(form.document_count)) || Number(form.document_count) < 1) nextErrors.document_count = t('tasks.documentCountInvalid');
+    if (!Number.isFinite(Number(form.delivery_fee)) || Number(form.delivery_fee) < 0) nextErrors.delivery_fee = t('tasks.deliveryFeeInvalid');
     if (form.client_email.trim() && !isValidEmail(form.client_email)) {
       nextErrors.client_email = t('clients.emailInvalid', 'Use a valid email address');
     }
     if (!form.brought_by.trim()) nextErrors.brought_by = t('validation.required');
-    if (!form.deadline) nextErrors.deadline = t('validation.required');
     if (form.total_price === '' || parseFloat(form.total_price) <= 0) nextErrors.total_price = t('tasks.totalPriceRequired');
     if (form.completion_recipient_type === 'delivery_company' && !form.completion_delivery_company_id) {
       nextErrors.completion_delivery_company_id = t('tasks.deliveryCompanyRequired', 'Select a delivery company');
@@ -248,11 +279,8 @@ export default function NewTaskPage() {
     ));
     if (invalidPair) nextErrors.translation_pairs = t('tasks.translationPairsInvalid', 'Every translation pair must use two different supported languages');
 
-    const filledDocumentEntries = getFilledDocumentEntries(documentEntries);
     if (documentEntries.some((entry) => hasPartialDocumentEntry(entry))) {
-      nextErrors.document_entries = t('tasks.documentEntriesIncomplete', 'Each document row needs a type, a document name, a quantity, and at least one file');
-    } else if (documentEntries.some((entry) => hasDocumentEntryFileCountMismatch(entry))) {
-      nextErrors.document_entries = t('tasks.documentEntriesCountMismatch', 'The number of selected files must match the quantity for each document');
+      nextErrors.document_entries = t('tasks.documentEntriesIncomplete', 'Each uploaded file needs a type and document name');
     } else if (getExpandedDocumentUploadEntries(documentEntries).length > 20) {
       nextErrors.document_entries = t('tasks.documentEntriesTooManyFiles', 'You can upload up to 20 original documents at once');
     }
@@ -274,9 +302,12 @@ export default function NewTaskPage() {
       payload.append('client_id', form.client_id);
       payload.append('client_name', capitalizeFirst(form.client_name.trim()));
       payload.append('client_phone', form.client_phone);
+      payload.append('client_phone2', form.client_phone2);
+      payload.append('document_count', form.document_count);
+      payload.append('delivery_fee', form.completion_recipient_type === 'delivery_company' ? form.delivery_fee || '0' : '0');
       payload.append('client_email', form.client_email);
       payload.append('brought_by', capitalizeFirst(form.brought_by.trim()));
-      payload.append('deadline', formatDeadlineForStorage(form.deadline));
+      if (form.deadline) payload.append('deadline', formatDeadlineForStorage(form.deadline));
       payload.append('notes', form.notes.trim());
       payload.append('total_price', form.total_price);
       payload.append('completion_recipient_type', form.completion_recipient_type);
@@ -296,6 +327,7 @@ export default function NewTaskPage() {
       }
 
       const result = await api.createTask(payload);
+      clearNewTaskDraft();
       addToast(t('tasks.taskCreated'), 'success');
       navigate(`/tasks/${result.id}`);
     } catch (error) {
@@ -306,7 +338,8 @@ export default function NewTaskPage() {
   }
 
   const minDeadlineDate = getTodayDateInputValue();
-  const totalPrice = parseFloat(form.total_price) || 0;
+  const deliveryFee = form.completion_recipient_type === 'delivery_company' ? Number(form.delivery_fee || 0) : 0;
+  const totalPrice = (parseFloat(form.total_price) || 0) + deliveryFee;
   const attachedDocumentCount = getExpandedDocumentUploadEntries(documentEntries).length;
 
   return (
@@ -376,21 +409,12 @@ export default function NewTaskPage() {
                     <div className="client-intake-banner">
                       <div className="form-group" style={{ marginBottom: 0 }}>
                         <label className="form-label">{t('clients.selectExisting', 'Choose a saved client')}</label>
-                        <select
-                          className={`input${errors.client_id ? ' input-error' : ''}`}
+                        <SavedClientPicker
+                          clients={sortedClients}
                           value={form.client_id}
-                          onChange={(event) => handleClientSelect(event.target.value)}
-                        >
-                          <option value="">{t('clients.selectExisting', 'Choose a saved client')}</option>
-                          {sortedClients.map((client) => (
-                            <option key={client.id} value={client.id}>
-                              {client.is_blacklisted
-                                ? `${client.full_name} • ${t('clients.blacklistedShort', 'Blocked')}`
-                                : client.full_name}
-                            </option>
-                          ))}
-                        </select>
-                        <div className="form-hint">{availableClientLabel}</div>
+                          onSelect={handleClientSelect}
+                          error={errors.client_id}
+                        />
                         {errors.client_id && <div className="form-error">{errors.client_id}</div>}
                       </div>
 
@@ -444,7 +468,7 @@ export default function NewTaskPage() {
                       {errors.client_name && <div className="form-error">{errors.client_name}</div>}
                     </div>
                     <div className="form-group">
-                      <label className="form-label">{t('clients.phone', 'Phone Number')} *</label>
+                      <label className="form-label">{t('clients.phone', 'Phone Number')} {t('common.optional', '(optional)')}</label>
                       <input
                         className={`input${errors.client_phone ? ' input-error' : ''}`}
                         disabled={clientFieldsLocked}
@@ -453,6 +477,12 @@ export default function NewTaskPage() {
                         placeholder={clientFieldsLocked ? t('clients.noExistingYet', 'Choose a client') : t('clients.phonePlaceholder', 'Enter the client phone number')}
                       />
                       {errors.client_phone && <div className="form-error">{errors.client_phone}</div>}
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label" htmlFor="new-client-phone2">{t('clients.phone2')} {t('common.optional')}</label>
+                      <input id="new-client-phone2" className={`input${errors.client_phone2 ? ' input-error' : ''}`} type="tel" disabled={clientFieldsLocked}
+                        value={form.client_phone2} onChange={e => setField('client_phone2', e.target.value)} placeholder="+33 6 12 34 56 78" />
+                      {errors.client_phone2 && <div className="form-error">{errors.client_phone2}</div>}
                     </div>
                     <div className="form-group">
                       <label className="form-label">{t('clients.email', 'Email')} {t('common.optional', '(optional)')}</label>
@@ -480,7 +510,7 @@ export default function NewTaskPage() {
                       {errors.brought_by && <div className="form-error">{errors.brought_by}</div>}
                     </div>
                     <div className="form-group">
-                      <label className="form-label">{t('tasks.deadline')} *</label>
+                      <label className="form-label">{t('tasks.deadline')} {t('common.optional', '(optional)')}</label>
                       <div className={`datetime-field${errors.deadline ? ' datetime-field-error' : ''}`}>
                         <span className="datetime-field-icon" aria-hidden="true">🗓</span>
                         <input
@@ -538,6 +568,18 @@ export default function NewTaskPage() {
                         >
                           {t('tasks.recipientDeliveryCompany', 'Delivery Company')}
                         </button>
+                        <button
+                          type="button"
+                          className={form.completion_recipient_type === 'email' ? 'btn btn-primary' : 'btn btn-ghost'}
+                          onClick={() => setForm((current) => ({
+                            ...current,
+                            completion_recipient_type: 'email',
+                            completion_recipient_name: '',
+                            completion_delivery_company_id: '',
+                          }))}
+                        >
+                          {t('tasks.recipientEmail', 'Email')}
+                        </button>
                       </div>
 
                       {form.completion_recipient_type === 'client' ? (
@@ -553,11 +595,11 @@ export default function NewTaskPage() {
                             {t('tasks.recipientNameDefaultHint', 'Leave blank to use the client name automatically when the task is completed.')}
                           </div>
                         </div>
-                      ) : (
+                      ) : form.completion_recipient_type === 'delivery_company' ? (
                         <div className="form-group" style={{ marginBottom: 0 }}>
                           <label className="form-label">{t('tasks.deliveryCompany', 'Delivery Company')}</label>
                           <select
-                            className={`input${errors.completion_delivery_company_id ? ' input-error' : ''}`}
+                            className={'input' + (errors.completion_delivery_company_id ? ' input-error' : '')}
                             value={form.completion_delivery_company_id}
                             onChange={(event) => setField('completion_delivery_company_id', event.target.value)}
                           >
@@ -572,6 +614,10 @@ export default function NewTaskPage() {
                               : t('parameters.noDeliveryCompanies', 'No delivery companies configured yet')}
                           </div>
                           {errors.completion_delivery_company_id && <div className="form-error">{errors.completion_delivery_company_id}</div>}
+                        </div>
+                      ) : (
+                        <div className="form-hint">
+                          {t('tasks.recipientEmailHint', 'Use this when translated documents will be sent by email and no original collection is expected.')}
                         </div>
                       )}
                     </div>
@@ -636,6 +682,14 @@ export default function NewTaskPage() {
                   {errors.translation_pairs && <div className="form-error" style={{ marginTop: 10 }}>{errors.translation_pairs}</div>}
                 </div>
 
+                <div className="card">
+                  <label className="form-label" htmlFor="new-document-count">{t('tasks.documentCount')} *</label>
+                  <input id="new-document-count" className="input" type="number" min="1" step="1" value={form.document_count}
+                    onChange={e => setField('document_count', e.target.value)} />
+                  <div className="form-hint">{t('tasks.documentCountHint')}</div>
+                  {errors.document_count && <div className="form-error">{errors.document_count}</div>}
+                </div>
+
                 <DocumentEntriesField
                   title={t('tasks.uploadFilesOptional', 'Upload Documents (Optional)')}
                   subtitle={t('tasks.documentEntriesOptionalSubtitle', 'You can leave this empty for now and add the originals later from the task details screen.')}
@@ -655,7 +709,7 @@ export default function NewTaskPage() {
                 <div className="card" style={{ padding: 18 }}>
                   <div className="card-title" style={{ marginBottom: 14 }}>{t('tasks.pricing', 'Pricing')}</div>
                   <div className="form-group">
-                    <label className="form-label">{t('tasks.totalPrice')} ({currency}) *</label>
+                    <label className="form-label">{t('tasks.translationFee')} ({currency}) *</label>
                     <input
                       className={`input${errors.total_price ? ' input-error' : ''}`}
                       type="number"
@@ -667,6 +721,15 @@ export default function NewTaskPage() {
                     {errors.total_price && <div className="form-error">{errors.total_price}</div>}
                   </div>
 
+                  {form.completion_recipient_type === 'delivery_company' && (
+                    <div className="form-group">
+                      <label className="form-label" htmlFor="new-delivery-fee">{t('tasks.deliveryFee')} ({currency})</label>
+                      <input id="new-delivery-fee" className="input" type="number" min="0" step="100" value={form.delivery_fee}
+                        onChange={e => setField('delivery_fee', e.target.value)} />
+                      <div className="form-hint">{t('tasks.deliveryFeeHint')}</div>
+                      {errors.delivery_fee && <div className="form-error">{errors.delivery_fee}</div>}
+                    </div>
+                  )}
                   <div className="data-panel" style={{ marginTop: 16 }}>
                     <div className="hero-meta-label">{t('tasks.totalPrice')}</div>
                     <div className="hero-meta-value">{totalPrice.toLocaleString()} {currency}</div>

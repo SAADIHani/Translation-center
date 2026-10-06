@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import DocumentEntriesField from '../components/DocumentEntriesField';
 import PasswordInput from '../components/PasswordInput';
+import SavedClientPicker from '../components/SavedClientPicker';
 import StatusBadge from '../components/StatusBadge';
 import {
   SUPPORTED_LANGUAGES,
@@ -17,7 +18,6 @@ import {
   createEmptyDocumentEntry,
   getExpandedDocumentUploadEntries,
   getFilledDocumentEntries,
-  hasDocumentEntryFileCountMismatch,
   hasPartialDocumentEntry,
 } from '../utils/documentTypes';
 import {
@@ -27,10 +27,9 @@ import {
   getTodayDateInputValue,
 } from '../utils/deadlines';
 import { capitalizeFirst } from '../utils/textFormat';
+import { clearTaskEditDraft, readTaskEditDraft, writeTaskEditDraft } from '../utils/taskDrafts';
 
-function isValidAlgerianPhone(value) {
-  return /^(0)(5|6|7)\d{8}$/.test(String(value || '').replace(/\s+/g, ''));
-}
+import { isValidPhoneNumber } from '../utils/phone';
 
 function isValidEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || '').trim());
@@ -93,12 +92,16 @@ export default function TaskDetailPage() {
   const [editingPaymentId, setEditingPaymentId] = useState(null);
   const [paymentEditAmount, setPaymentEditAmount] = useState('');
   const [paymentEditNote, setPaymentEditNote] = useState('');
+  const [editingOriginalFile, setEditingOriginalFile] = useState(null);
+  const [originalFileEditForm, setOriginalFileEditForm] = useState({ category_key: '', document_type_id: '' });
+  const [originalFileEditError, setOriginalFileEditError] = useState('');
   const [showEditModal, setShowEditModal] = useState(false);
   const [editClientMode, setEditClientMode] = useState('new');
   const [editForm, setEditForm] = useState({
     client_id: '',
     client_name: '',
     client_phone: '',
+    client_phone2: '',
     client_email: '',
     brought_by: '',
     deadline: '',
@@ -141,6 +144,11 @@ export default function TaskDetailPage() {
     () => sortedClients.find((entry) => String(entry.id) === String(editForm.client_id)) || null,
     [sortedClients, editForm.client_id],
   );
+
+  useEffect(() => {
+    if (!showEditModal) return;
+    writeTaskEditDraft(id, editForm);
+  }, [showEditModal, id, editForm]);
 
   const fetchTask = useCallback(async () => {
     try {
@@ -189,9 +197,6 @@ export default function TaskDetailPage() {
 
   const isExistingEditClientMode = editClientMode === 'existing' && sortedClients.length > 0;
   const editClientFieldsLocked = isExistingEditClientMode && !editForm.client_id;
-  const editAvailableClientLabel = sortedClients.length === 1
-    ? t('clients.availableCountOne', '1 saved client available')
-    : t('clients.availableCountMany', { count: sortedClients.length, defaultValue: '{{count}} saved clients available' });
 
   async function doAction(fn, successMsg) {
     setActionLoading(true);
@@ -364,21 +369,36 @@ export default function TaskDetailPage() {
   }
 
   function openEditModal() {
-    const deadlineValue = formatDeadlineForDateInput(task.deadline);
-    setEditClientMode(task.client_id && sortedClients.length > 0 ? 'existing' : 'new');
-    setEditForm({
+    const currentTaskForm = {
       client_name: task.client_name || '',
       client_id: task.client_id || '',
       client_phone: task.client_phone || task.client_directory_phone || '',
+      client_phone2: task.client_phone2 || task.client_directory_phone2 || '',
+      document_count: task.document_count ?? '',
+      delivery_fee: task.delivery_fee || '',
       client_email: task.client_email || task.client_directory_email || '',
       brought_by: task.brought_by || '',
-      deadline: deadlineValue,
+      deadline: formatDeadlineForDateInput(task.deadline),
       notes: task.notes || '',
-      total_price: task.total_price || '',
+      total_price: Number(task.total_price || 0) - Number(task.delivery_fee || 0),
       translation_pairs: task.translation_pairs?.length ? task.translation_pairs : [createEmptyTranslationPair()],
-    });
+    };
+    const draftForm = readTaskEditDraft(id)?.form;
+    const nextForm = draftForm && typeof draftForm === 'object'
+      ? {
+          ...currentTaskForm,
+          ...draftForm,
+          translation_pairs: Array.isArray(draftForm.translation_pairs) && draftForm.translation_pairs.length > 0
+            ? draftForm.translation_pairs
+            : currentTaskForm.translation_pairs,
+        }
+      : currentTaskForm;
+
+    setEditClientMode(nextForm.client_id && sortedClients.length > 0 ? 'existing' : 'new');
+    setEditForm(nextForm);
     setEditErrors({});
     setShowEditModal(true);
+    if (draftForm) addToast(t('tasks.draftRestored', 'Unsaved task draft restored'), 'info');
   }
 
   function setEditField(key, value) {
@@ -395,6 +415,7 @@ export default function TaskDetailPage() {
       client_id: '',
       client_name: '',
       client_phone: '',
+      client_phone2: '',
       client_email: '',
     }));
     setEditErrors((current) => ({
@@ -413,6 +434,7 @@ export default function TaskDetailPage() {
       client_id: clientId,
       client_name: client?.full_name || '',
       client_phone: client?.phone || '',
+      client_phone2: client?.phone2 || '',
       client_email: client?.email || '',
     }));
     setEditErrors((current) => ({
@@ -456,13 +478,16 @@ export default function TaskDetailPage() {
     const nextErrors = {};
     if (isExistingEditClientMode && !editForm.client_id) nextErrors.client_id = t('validation.required');
     if (!editForm.client_name.trim()) nextErrors.client_name = t('validation.required');
-    if (!editForm.client_phone?.trim()) nextErrors.client_phone = t('validation.required');
-    else if (!isValidAlgerianPhone(editForm.client_phone)) nextErrors.client_phone = t('clients.phoneInvalid', 'Use a valid Algerian phone number');
+    if (editForm.client_phone?.trim() && !isValidPhoneNumber(editForm.client_phone)) {
+      nextErrors.client_phone = t('clients.phoneInvalid', 'Use a valid Algerian phone number');
+    }
+    if (editForm.client_phone2?.trim() && !isValidPhoneNumber(editForm.client_phone2)) nextErrors.client_phone2 = t('clients.phoneInvalid');
+    if (!Number.isSafeInteger(Number(editForm.document_count)) || Number(editForm.document_count) < 1) nextErrors.document_count = t('tasks.documentCountInvalid');
+    if (!Number.isFinite(Number(editForm.delivery_fee)) || Number(editForm.delivery_fee) < 0) nextErrors.delivery_fee = t('tasks.deliveryFeeInvalid');
     if (editForm.client_email?.trim() && !isValidEmail(editForm.client_email)) {
       nextErrors.client_email = t('clients.emailInvalid', 'Use a valid email address');
     }
     if (!editForm.brought_by?.trim()) nextErrors.brought_by = t('validation.required');
-    if (!editForm.deadline) nextErrors.deadline = t('validation.required');
     if (!editForm.total_price || parseFloat(editForm.total_price) <= 0) nextErrors.total_price = t('tasks.totalPriceRequired');
 
     const hasInvalidPair = editForm.translation_pairs?.some((pair) => (
@@ -482,21 +507,24 @@ export default function TaskDetailPage() {
       client_name: capitalizeFirst(editForm.client_name.trim()),
       brought_by: capitalizeFirst(editForm.brought_by.trim()),
       notes: editForm.notes.trim(),
-      deadline: formatDeadlineForStorage(editForm.deadline),
+      deadline: editForm.deadline ? formatDeadlineForStorage(editForm.deadline) : '',
     }), t('tasks.taskUpdated'));
-    if (ok) setShowEditModal(false);
+    if (ok) {
+      clearTaskEditDraft(id);
+      setShowEditModal(false);
+    }
   }
 
   if (loading) return <div className="empty-state"><p>{t('common.loading')}</p></div>;
   if (!task) return null;
 
-  const isOverdue = new Date(task.deadline) < new Date() && !['completed', 'cancelled'].includes(task.status);
+  const isOverdue = task.deadline && new Date(task.deadline) < new Date() && !['completed', 'cancelled'].includes(task.status);
   const isAdmin      = user.role === 'admin';
   const isReception  = user.role === 'reception';
   const isTranslator = user.role === 'translator';
   const isSenior     = user.role === 'senior';
   const isReviewController = isSenior || isAdmin;
-  const isAdminOrReception = isAdmin || isReception;
+  const isAdminOrReception = isAdmin || isReception || isSenior;
   const isAssignedWorker = (isTranslator || isSenior || isAdmin) && Number(task.assigned_to) === Number(user.id);
   const isAssignedReviewer = (isSenior || isAdmin) && Number(task.validated_by) === Number(user.id);
   const canAdminTakeOverWork = isAdmin;
@@ -524,6 +552,7 @@ export default function TaskDetailPage() {
   })();
 
   const originalFiles = task.files?.filter(f => f.file_type === 'original') || [];
+  const originalFileDocumentOptions = documentTypesByCategory.get(originalFileEditForm.category_key) || [];
   const canOpenEditor = originalFiles.length > 0 && (
     isAdminOrReception ||
     (isAssignedWorker && ['assigned', 'in_progress', 'returned'].includes(task.status)) ||
@@ -560,6 +589,49 @@ export default function TaskDetailPage() {
     ));
   }
 
+  function openOriginalFileEditor(fileEntry) {
+    const catalogEntry = documentCatalog.items.find((item) => String(item.id) === String(fileEntry.document_type_id));
+    const categoryKey = catalogEntry?.category_key || fileEntry.document_type_category_key || '';
+    setEditingOriginalFile(fileEntry);
+    setOriginalFileEditForm({
+      category_key: categoryKey,
+      document_type_id: fileEntry.document_type_id ? String(fileEntry.document_type_id) : '',
+    });
+    setOriginalFileEditError('');
+  }
+
+  function closeOriginalFileEditor() {
+    setEditingOriginalFile(null);
+    setOriginalFileEditForm({ category_key: '', document_type_id: '' });
+    setOriginalFileEditError('');
+  }
+
+  async function handleUpdateOriginalFile() {
+    if (!editingOriginalFile) return;
+    if (!originalFileEditForm.document_type_id) {
+      setOriginalFileEditError(t('tasks.documentFileTypeRequired', 'Choose a document type and name'));
+      return;
+    }
+
+    const ok = await doAction(
+      () => api.updateTaskFile(id, editingOriginalFile.id, { document_type_id: Number(originalFileEditForm.document_type_id) }),
+      t('tasks.documentFileUpdated', 'Document file updated'),
+    );
+    if (ok) closeOriginalFileEditor();
+  }
+
+  async function handleDeleteOriginalFile(fileEntry) {
+    if (!window.confirm(t('tasks.deleteFileConfirm', { name: fileEntry.file_name, defaultValue: 'Delete ' + fileEntry.file_name + '?' }))) {
+      return;
+    }
+
+    const ok = await doAction(
+      () => api.deleteTaskFile(id, fileEntry.id),
+      t('tasks.documentFileDeleted', 'Document file deleted'),
+    );
+    if (ok && editingOriginalFile?.id === fileEntry.id) closeOriginalFileEditor();
+  }
+
   async function handleUploadOriginals() {
     const filledEntries = getFilledDocumentEntries(originalDocumentEntries);
     if (filledEntries.length === 0) {
@@ -567,11 +639,7 @@ export default function TaskDetailPage() {
       return;
     }
     if (originalDocumentEntries.some((entry) => hasPartialDocumentEntry(entry))) {
-      addToast(t('tasks.documentEntriesIncomplete', 'Each document row needs a type, a document name, a quantity, and at least one file'), 'error');
-      return;
-    }
-    if (originalDocumentEntries.some((entry) => hasDocumentEntryFileCountMismatch(entry))) {
-      addToast(t('tasks.documentEntriesCountMismatch', 'The number of selected files must match the quantity for each document'), 'error');
+      addToast(t('tasks.documentEntriesIncomplete', 'Rows with files need a type, document name, and quantity'), 'error');
       return;
     }
 
@@ -619,7 +687,7 @@ export default function TaskDetailPage() {
     <>
       <div className="topbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <button className="btn btn-ghost btn-sm" onClick={() => navigate(user.role === 'senior' ? '/validation-queue' : '/tasks')}>
+          <button className="btn btn-ghost btn-sm" onClick={() => navigate('/tasks')}>
             ← {t('common.back')}
           </button>
           <span className="topbar-title">
@@ -660,6 +728,10 @@ export default function TaskDetailPage() {
                 <InfoRow label={t('tasks.deadline')} value={formatDeadlineForDisplay(task.deadline)} />
                 <InfoRow label={t('tasks.broughtBy', 'Person Who Brought the Documents')} value={task.brought_by || '—'} />
                 {isAdminOrReception && <InfoRow label={t('tasks.createdBy')} value={task.created_by_name || '—'} />}
+                <InfoRow label={t('tasks.documentCount')} value={task.document_count ?? t('tasks.countUnknown')} />
+                <InfoRow label={t('clients.phone2')} value={task.client_phone2 || task.client_directory_phone2 || '—'} />
+                {!isTranslator && <InfoRow label={t('tasks.translationFee')} value={`${(Number(task.total_price || 0) - Number(task.delivery_fee || 0)).toLocaleString()} ${currency}`} />}
+                {!isTranslator && <InfoRow label={t('tasks.deliveryFee')} value={`${Number(task.delivery_fee || 0).toLocaleString()} ${currency}`} />}
                 {!isTranslator && <InfoRow label={t('tasks.assignedTo')} value={task.assigned_to_name || '—'} />}
                 {(isAdminOrReception || isSenior) && <InfoRow label={t('tasks.validatedBy')} value={task.validated_by_name || '—'} />}
                 {isAdminOrReception && <InfoRow label={t('tasks.totalPrice')} value={`${(task.total_price || 0).toLocaleString()} ${currency}`} />}
@@ -671,7 +743,9 @@ export default function TaskDetailPage() {
                     value={
                       task.completion_recipient_type === 'delivery_company'
                         ? task.delivery_company_name || '—'
-                        : task.completion_recipient_name || '—'
+                        : task.completion_recipient_type === 'email'
+                          ? t('tasks.recipientEmail', 'Email')
+                          : task.completion_recipient_name || '—'
                     }
                   />
                 )}
@@ -714,8 +788,20 @@ export default function TaskDetailPage() {
                           </span>
                         ) : null}
                       </div>
-                      <div style={{ fontSize: 11, color: 'var(--text-3)' }}>
-                        {new Date(file.uploaded_at).toLocaleDateString()}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                          {new Date(file.uploaded_at).toLocaleDateString()}
+                        </span>
+                        {isAdminOrReception && file.file_type === 'original' ? (
+                          <>
+                            <button className="btn btn-ghost btn-sm" type="button" onClick={() => openOriginalFileEditor(file)} disabled={actionLoading}>
+                              {t('common.edit')}
+                            </button>
+                            <button className="btn btn-ghost btn-sm" type="button" style={{ color: 'var(--red)' }} onClick={() => handleDeleteOriginalFile(file)} disabled={actionLoading}>
+                              {t('common.delete')}
+                            </button>
+                          </>
+                        ) : null}
                       </div>
                     </div>
                   ))}
@@ -724,7 +810,7 @@ export default function TaskDetailPage() {
                 <p style={{ color: 'var(--text-3)', fontSize: 13 }}>{t('tasks.noFiles')}</p>
               )}
 
-              {(isAdminOrReception || isSenior) && (
+              {isAdminOrReception && (
                 <div style={{ marginTop: 16 }}>
                   <DocumentEntriesField
                     title={t('tasks.uploadMoreOriginals', 'Upload More Originals')}
@@ -861,6 +947,15 @@ export default function TaskDetailPage() {
                 ))}
               </div>
 
+              {task.undo_action && (
+                <div className="data-panel" style={{ marginBottom: 12 }}>
+                  <div className="form-hint">{t('tasks.undoHint')}</div>
+                  <button className="btn btn-ghost" disabled={actionLoading}
+                    onClick={() => doAction(() => api.undoTaskAction(id, task.undo_action.id), t('tasks.actionUndone'))}>
+                    ↶ {t('tasks.undoAction')}: {t(`tasks.undoActions.${task.undo_action.action.split('/')[0]}`, task.undo_action.action)}
+                  </button>
+                </div>
+              )}
               <div className="task-workflow-stack">
                 {canOpenEditor && (
                   <button
@@ -996,6 +1091,64 @@ export default function TaskDetailPage() {
           </div>
         </div>
       </div>
+
+      {/* Edit Original File Modal */}
+      {editingOriginalFile && (
+        <div className="modal-overlay" onClick={closeOriginalFileEditor}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 560 }}>
+            <div className="modal-header">
+              <h3>{t('tasks.editDocumentFile', 'Edit document file')}</h3>
+              <button className="modal-close" onClick={closeOriginalFileEditor}>✕</button>
+            </div>
+            <div className="modal-body" style={{ display: 'grid', gap: 14 }}>
+              <div className="data-panel">
+                <div className="hero-meta-label">{t('tasks.files')}</div>
+                <div className="hero-meta-value" style={{ fontSize: 15 }}>{capitalizeFirst(editingOriginalFile.file_name)}</div>
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">{t('tasks.documentTypeLabel', 'Document type')}</label>
+                <select
+                  className="input"
+                  value={originalFileEditForm.category_key}
+                  onChange={(event) => {
+                    setOriginalFileEditForm({ category_key: event.target.value, document_type_id: '' });
+                    setOriginalFileEditError('');
+                  }}
+                >
+                  <option value="">{t('tasks.chooseType', 'Choose a type')}</option>
+                  {documentCatalog.categories.map((category) => (
+                    <option key={category.key} value={category.key}>{capitalizeFirst(category.label)}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">{t('tasks.documentNameLabel', 'Document name')}</label>
+                <select
+                  className="input"
+                  value={originalFileEditForm.document_type_id}
+                  onChange={(event) => {
+                    setOriginalFileEditForm((current) => ({ ...current, document_type_id: event.target.value }));
+                    setOriginalFileEditError('');
+                  }}
+                  disabled={!originalFileEditForm.category_key}
+                >
+                  <option value="">{originalFileEditForm.category_key ? t('tasks.chooseDocument', 'Choose a document') : t('tasks.chooseTypeFirst', 'Choose a type first')}</option>
+                  {originalFileDocumentOptions.map((item) => (
+                    <option key={item.id} value={item.id}>{capitalizeFirst(item.name)}</option>
+                  ))}
+                </select>
+                {originalFileEditError && <div className="form-error">{originalFileEditError}</div>}
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-ghost" onClick={closeOriginalFileEditor}>{t('common.cancel')}</button>
+              <button className="btn btn-primary" onClick={handleUpdateOriginalFile} disabled={actionLoading}>
+                {t('tasks.saveDocumentFile', 'Save document file')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Payment Modal */}
       {showPaymentModal && (
@@ -1240,17 +1393,12 @@ export default function TaskDetailPage() {
                 <div className="client-intake-banner">
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label className="form-label">{t('clients.selectExisting', 'Choose a saved client')}</label>
-                    <select
-                      className={`input${editErrors.client_id ? ' input-error' : ''}`}
+                    <SavedClientPicker
+                      clients={sortedClients}
                       value={editForm.client_id}
-                      onChange={(event) => handleEditClientSelect(event.target.value)}
-                    >
-                      <option value="">{t('clients.selectExisting', 'Choose a saved client')}</option>
-                      {sortedClients.map((client) => (
-                        <option key={client.id} value={client.id}>{client.full_name}</option>
-                      ))}
-                    </select>
-                    <div className="form-hint">{editAvailableClientLabel}</div>
+                      onSelect={handleEditClientSelect}
+                      error={editErrors.client_id}
+                    />
                     {editErrors.client_id && <div className="form-error">{editErrors.client_id}</div>}
                   </div>
 
@@ -1258,7 +1406,12 @@ export default function TaskDetailPage() {
                     <div className="client-directory-preview">
                       <div>
                         <div className="client-directory-preview-kicker">{t('clients.selectionReady', 'Active profile')}</div>
-                        <div className="client-directory-preview-name">{selectedEditClient.full_name}</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <div className="client-directory-preview-name">{selectedEditClient.full_name}</div>
+                          {selectedEditClient.is_blacklisted ? (
+                            <span className="badge badge-returned">{t('clients.blacklistedShort', 'Blocked')}</span>
+                          ) : null}
+                        </div>
                       </div>
 
                       <div className="client-directory-preview-meta">
@@ -1287,7 +1440,7 @@ export default function TaskDetailPage() {
                   {editErrors.client_name && <div className="form-error">{editErrors.client_name}</div>}
                 </div>
                 <div className="form-group">
-                  <label className="form-label">{t('clients.phone', 'Phone Number')} *</label>
+                  <label className="form-label">{t('clients.phone', 'Phone Number')} {t('common.optional', '(optional)')}</label>
                   <input
                     className={`input${editErrors.client_phone ? ' input-error' : ''}`}
                     disabled={editClientFieldsLocked}
@@ -1296,6 +1449,12 @@ export default function TaskDetailPage() {
                     placeholder={editClientFieldsLocked ? t('clients.noExistingYet', 'Choose a client') : t('clients.phonePlaceholder', 'Enter the client phone number')}
                   />
                   {editErrors.client_phone && <div className="form-error">{editErrors.client_phone}</div>}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">{t('clients.phone2')} {t('common.optional')}</label>
+                  <input className="input" type="tel" disabled={editClientFieldsLocked} value={editForm.client_phone2 || ''}
+                    onChange={e => setEditField('client_phone2', e.target.value)} />
+                  {editErrors.client_phone2 && <div className="form-error">{editErrors.client_phone2}</div>}
                 </div>
                 <div className="form-group">
                   <label className="form-label">{t('clients.email', 'Email')} {t('common.optional', '(optional)')}</label>
@@ -1323,7 +1482,7 @@ export default function TaskDetailPage() {
                   {editErrors.brought_by && <div className="form-error">{editErrors.brought_by}</div>}
                 </div>
                 <div className="form-group">
-                  <label className="form-label">{t('tasks.deadline')} *</label>
+                  <label className="form-label">{t('tasks.deadline')} {t('common.optional', '(optional)')}</label>
                   <div className={`datetime-field${editErrors.deadline ? ' datetime-field-error' : ''}`}>
                     <span className="datetime-field-icon" aria-hidden="true">🗓</span>
                     <input
@@ -1363,7 +1522,7 @@ export default function TaskDetailPage() {
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">{t('tasks.totalPrice')} ({currency}) *</label>
+                  <label className="form-label">{t('tasks.translationFee')} ({currency}) *</label>
                   <input
                     className={`input${editErrors.total_price ? ' input-error' : ''}`}
                     type="number"
@@ -1376,8 +1535,23 @@ export default function TaskDetailPage() {
                 <div className="data-panel" style={{ alignSelf: 'end' }}>
                   <div className="hero-meta-label">{t('tasks.totalPrice')}</div>
                   <div className="hero-meta-value" style={{ fontSize: 16 }}>
-                    {(parseFloat(editForm.total_price) || 0).toLocaleString()} {currency}
+                    {((parseFloat(editForm.total_price) || 0) + Number(editForm.delivery_fee || 0)).toLocaleString()} {currency}
                   </div>
+                </div>
+              </div>
+              <div className="task-form-two-up">
+                <div className="form-group">
+                  <label className="form-label">{t('tasks.documentCount')}</label>
+                  <input className="input" type="number" min="1" step="1" value={editForm.document_count ?? ''}
+                    onChange={e => setEditField('document_count', e.target.value)} />
+                  <div className="form-hint">{t('tasks.documentCountHint')}</div>
+                  {editErrors.document_count && <div className="form-error">{editErrors.document_count}</div>}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">{t('tasks.deliveryFee')} ({currency})</label>
+                  <input className="input" type="number" min="0" value={editForm.delivery_fee || ''}
+                    onChange={e => setEditField('delivery_fee', e.target.value)} />
+                  {editErrors.delivery_fee && <div className="form-error">{editErrors.delivery_fee}</div>}
                 </div>
               </div>
               <div>
@@ -1422,6 +1596,13 @@ export default function TaskDetailPage() {
                   >
                     {t('tasks.recipientDeliveryCompany', 'Delivery Company')}
                   </button>
+                  <button
+                    type="button"
+                    className={`btn ${completionForm.recipient_type === 'email' ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => setCompletionForm((current) => ({ ...current, recipient_type: 'email', recipient_name: '', delivery_company_id: '' }))}
+                  >
+                    {t('tasks.recipientEmail', 'Email')}
+                  </button>
                 </div>
 
                 {completionForm.recipient_type === 'client' ? (
@@ -1433,7 +1614,7 @@ export default function TaskDetailPage() {
                       onChange={(event) => setCompletionForm((current) => ({ ...current, recipient_name: event.target.value }))}
                     />
                   </div>
-                ) : (
+                ) : completionForm.recipient_type === 'delivery_company' ? (
                   <div>
                     <label className="form-label">{t('tasks.deliveryCompany', 'Delivery Company')}</label>
                     <select
@@ -1447,6 +1628,8 @@ export default function TaskDetailPage() {
                       ))}
                     </select>
                   </div>
+                ) : (
+                  <div className="form-hint">{t('tasks.recipientEmailHint', 'The translated documents were sent by email, so no collector name is required.')}</div>
                 )}
               </div>
             </div>

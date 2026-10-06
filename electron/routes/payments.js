@@ -4,6 +4,12 @@ const { requireAuth } = require('../middleware');
 const { attachTranslationPairs } = require('../taskHelpers');
 
 router.use(requireAuth);
+router.use((req, res, next) => {
+  if (!['admin', 'reception', 'senior'].includes(req.user?.role)) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  next();
+});
 
 router.get('/', (_req, res) => {
   const db = getDb();

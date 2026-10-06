@@ -109,6 +109,7 @@ router.put('/:id', (req, res) => {
       id: req.params.id,
       full_name: req.body?.full_name,
       phone: req.body?.phone,
+      ...(req.body?.phone2 !== undefined ? { phone2: req.body.phone2 } : {}),
       email: req.body?.email,
       is_blacklisted: req.body?.is_blacklisted,
       blacklist_note: req.body?.blacklist_note,
@@ -116,9 +117,9 @@ router.put('/:id', (req, res) => {
 
     db.prepare(`
       UPDATE tasks
-      SET client_name=?, client_phone=?, client_email=?, updated_at=?
+      SET client_name=?, client_phone=?, client_phone2=?, client_email=?, updated_at=?
       WHERE client_id=?
-    `).run(client.full_name, client.phone, client.email, new Date().toISOString(), client.id);
+    `).run(client.full_name, client.phone, client.phone2, client.email, new Date().toISOString(), client.id);
 
     res.json({ ok: true, client });
   } catch (error) {

@@ -142,10 +142,13 @@ function rebuildTasksTable(database, columnNames = new Set()) {
         client_name TEXT NOT NULL,
         client_id INTEGER,
         client_phone TEXT,
+        client_phone2 TEXT,
+        document_count INTEGER,
+        delivery_fee REAL DEFAULT 0,
         client_email TEXT,
         source_language TEXT NOT NULL,
         target_language TEXT NOT NULL,
-        deadline TEXT NOT NULL,
+        deadline TEXT,
         brought_by TEXT,
         notes TEXT,
         total_price REAL DEFAULT 0,
@@ -158,7 +161,7 @@ function rebuildTasksTable(database, columnNames = new Set()) {
         created_by INTEGER,
         storage_path TEXT,
         cancel_reason TEXT,
-        completion_recipient_type TEXT CHECK(completion_recipient_type IN ('client','delivery_company')),
+        completion_recipient_type TEXT CHECK(completion_recipient_type IN ('client','delivery_company','email')),
         completion_recipient_name TEXT,
         completion_delivery_company_id INTEGER,
         completed_at TEXT,
@@ -178,6 +181,9 @@ function rebuildTasksTable(database, columnNames = new Set()) {
         client_name,
         client_id,
         client_phone,
+        client_phone2,
+        document_count,
+        delivery_fee,
         client_email,
         source_language,
         target_language,
@@ -205,10 +211,13 @@ function rebuildTasksTable(database, columnNames = new Set()) {
         ${taskCol('client_name', "''")},
         ${safeForeignKey('client_id', 'clients')},
         ${taskCol('client_phone')},
+        ${taskCol('client_phone2')},
+        ${taskCol('document_count')},
+        ${taskCol('delivery_fee', '0')},
         ${taskCol('client_email')},
         ${taskCol('source_language', "''")},
         ${taskCol('target_language', "''")},
-        ${taskCol('deadline', "datetime('now')")},
+        ${taskCol('deadline')},
         ${taskCol('brought_by', "''")},
         ${taskCol('notes')},
         ${taskCol('total_price', '0')},
@@ -253,6 +262,7 @@ function ensureTaskSchemaUpToDate(database = getDb()) {
     'FOREIGN KEY(validated_by)',
     'FOREIGN KEY(created_by)',
     'FOREIGN KEY(completion_delivery_company_id)',
+    "'email'",
   ];
   const requiredColumns = [
     'client_id',
@@ -263,7 +273,10 @@ function ensureTaskSchemaUpToDate(database = getDb()) {
     'completion_delivery_company_id',
     'completed_at',
   ];
-  const needsRebuild = requiredSqlFragments.some((fragment) => !taskSql.includes(fragment))
+  const deadlineColumn = cols.find((column) => column.name === 'deadline');
+  const needsDeadlineNullable = Boolean(deadlineColumn && Number(deadlineColumn.notnull || 0) !== 0);
+  const needsRebuild = needsDeadlineNullable
+    || requiredSqlFragments.some((fragment) => !taskSql.includes(fragment))
     || requiredColumns.some((name) => !names.has(name));
 
   if (!needsRebuild) return false;
@@ -313,7 +326,7 @@ async function initDb() {
       client_email TEXT,
       source_language TEXT NOT NULL,
       target_language TEXT NOT NULL,
-      deadline TEXT NOT NULL,
+      deadline TEXT,
       brought_by TEXT,
       notes TEXT,
       total_price REAL DEFAULT 0,
@@ -326,7 +339,7 @@ async function initDb() {
       created_by INTEGER,
       storage_path TEXT,
       cancel_reason TEXT,
-      completion_recipient_type TEXT CHECK(completion_recipient_type IN ('client','delivery_company')),
+      completion_recipient_type TEXT CHECK(completion_recipient_type IN ('client','delivery_company','email')),
       completion_recipient_name TEXT,
       completion_delivery_company_id INTEGER,
       completed_at TEXT,
@@ -602,6 +615,57 @@ function runMigrations(db) {
   } catch (error) {
     console.error('[db] tasks rebuild failed:', error);
   }
+
+  for (const sql of [
+    'ALTER TABLE task_files ADD COLUMN original_name TEXT',
+    'ALTER TABLE clients ADD COLUMN phone2 TEXT',
+    'ALTER TABLE tasks ADD COLUMN client_phone2 TEXT',
+    'ALTER TABLE tasks ADD COLUMN document_count INTEGER',
+    'ALTER TABLE tasks ADD COLUMN delivery_fee REAL DEFAULT 0',
+  ]) {
+    const match = sql.match(/ALTER TABLE (\w+) ADD COLUMN (\w+)/);
+    if (!db.prepare(`PRAGMA table_info(${match[1]})`).all().some(c => c.name === match[2])) db.exec(sql);
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS task_work_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id INTEGER NOT NULL REFERENCES tasks(id),
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      work_type TEXT NOT NULL CHECK(work_type IN ('translation','review')),
+      document_count INTEGER,
+      done_at TEXT NOT NULL,
+      UNIQUE(task_id, user_id, work_type)
+    );
+    CREATE TABLE IF NOT EXISTS task_undo (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id INTEGER NOT NULL REFERENCES tasks(id),
+      actor_id INTEGER NOT NULL REFERENCES users(id),
+      action TEXT NOT NULL,
+      before_json TEXT NOT NULL,
+      after_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      undone_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS task_work_period ON task_work_records(work_type, done_at, user_id);
+    CREATE INDEX IF NOT EXISTS task_undo_task ON task_undo(task_id, id);
+    CREATE TABLE IF NOT EXISTS expense_files (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      expense_id INTEGER NOT NULL REFERENCES expenses(id),
+      file_name TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      uploaded_by INTEGER REFERENCES users(id),
+      uploaded_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS expense_files_expense ON expense_files(expense_id, id);
+    INSERT OR IGNORE INTO task_work_records (task_id, user_id, work_type, document_count, done_at)
+    SELECT h.task_id, h.changed_by,
+      CASE WHEN h.new_status='in_review' THEN 'translation' ELSE 'review' END,
+      t.document_count, MAX(h.changed_at)
+    FROM task_history h JOIN tasks t ON t.id=h.task_id JOIN users u ON u.id=h.changed_by
+    WHERE h.old_status <> h.new_status AND h.new_status IN ('in_review','validated')
+      AND NOT EXISTS (SELECT 1 FROM task_undo a WHERE a.task_id=h.task_id)
+    GROUP BY h.task_id, h.changed_by, CASE WHEN h.new_status='in_review' THEN 'translation' ELSE 'review' END;
+  `);
 
   // If the sessions table is still in an old shape, rebuild it safely.
   try {

@@ -145,6 +145,13 @@ FunctionEnd
   ; If the user chose Server app mode, register the Windows Service.
   ${If} $TcInstallMode == "both"
     DetailPrint "Installing Tradexa Windows Service (server app mode)..."
+    ; Always recreate the WinSW registration during an upgrade. node-windows
+    ; otherwise keeps stale XML/runtime paths and a broken service survives a
+    ; successful application reinstall.
+    nsExec::ExecToLog 'sc stop "translationcenterservice.exe"'
+    nsExec::ExecToLog 'sc delete "translationcenterservice.exe"'
+    Sleep 2000
+    RMDir /r "$INSTDIR\resources\service\daemon"
     ; Run install-service.js with the bundled Electron exe in node mode.
     ; node-windows resolves from resources/node_modules.
     nsExec::ExecToLog 'cmd /c set ELECTRON_RUN_AS_NODE=1&& "$INSTDIR\Tradexa.exe" "$INSTDIR\resources\service\install-service.js"'

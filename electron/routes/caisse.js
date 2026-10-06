@@ -1,4 +1,9 @@
 const router = require('express').Router();
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const multer = require('multer');
+const { DATA_DIR, STORAGE_DIR } = require('../paths');
 const { getDb } = require('../db');
 const { requireAuth, requireStrictAdmin } = require('../middleware');
 const { attachTranslationPairs, capitalizeFirstText } = require('../taskHelpers');
@@ -14,6 +19,47 @@ router.use((req, res, next) => {
     return res.status(403).json({ error: 'Forbidden' });
   }
   next();
+});
+
+const invoiceDir = path.join(STORAGE_DIR, 'expense-invoices');
+fs.mkdirSync(invoiceDir, { recursive: true });
+fs.mkdirSync(path.join(DATA_DIR, 'tmp'), { recursive: true });
+const parseInvoiceUpload = multer({
+  dest: path.join(DATA_DIR, 'tmp'),
+  limits: { fileSize: 25 * 1024 * 1024, files: 20 },
+  fileFilter: (_req, file, cb) => {
+    if (!['.pdf','.jpg','.jpeg','.png','.tif','.tiff','.bmp','.webp'].includes(path.extname(file.originalname).toLowerCase())) return cb(new Error('Invoices must be PDFs or images'));
+    cb(null, true);
+  },
+}).array('files', 20);
+const invoiceUpload = (req, res, next) => parseInvoiceUpload(req, res, error => {
+  if (!error) return next();
+  cleanupUploads(req);
+  res.status(400).json({ error: error.message });
+});
+
+function cleanupUploads(req) {
+  for (const file of req.files || []) { try { fs.unlinkSync(file.path); } catch (_) {} }
+  for (const filePath of req.savedInvoicePaths || []) { try { fs.unlinkSync(filePath); } catch (_) {} }
+}
+
+function saveInvoices(db, req, expenseId) {
+  for (const file of req.files || []) {
+    const filename = `${crypto.randomUUID()}${path.extname(file.originalname).toLowerCase()}`;
+    const dest = path.join(invoiceDir, filename);
+    fs.renameSync(file.path, dest);
+    req.savedInvoicePaths = [...(req.savedInvoicePaths || []), dest];
+    try {
+      db.prepare('INSERT INTO expense_files (expense_id,file_name,file_path,uploaded_by,uploaded_at) VALUES (?,?,?,?,?)')
+        .run(expenseId, path.basename(file.originalname), filename, req.user.id, new Date().toISOString());
+    } catch (error) { fs.unlinkSync(dest); throw error; }
+  }
+}
+
+router.get('/expenses/:id/files/:fileId', (req, res) => {
+  const file = getDb().prepare('SELECT * FROM expense_files WHERE expense_id=? AND id=?').get(req.params.id, req.params.fileId);
+  if (!file) return res.status(404).json({ error: 'Invoice not found' });
+  res.download(path.join(invoiceDir, path.basename(file.file_path)), file.file_name);
 });
 
 // ── GET /api/caisse/summary ─────────────────────────────────────────────────
@@ -163,7 +209,7 @@ router.get('/expenses', (req, res) => {
       FROM expenses e
       LEFT JOIN users u ON e.recorded_by = u.id
       ORDER BY e.created_at DESC
-    `).all());
+    `).all().map(expense => ({ ...expense, files: db.prepare('SELECT * FROM expense_files WHERE expense_id=? ORDER BY id').all(expense.id) })));
   } catch (err) {
     console.error('[caisse/expenses]', err);
     res.status(500).json({ error: err.message });
@@ -171,49 +217,69 @@ router.get('/expenses', (req, res) => {
 });
 
 // ── POST /api/caisse/expenses — admin, reception, senior ────────────────────
-router.post('/expenses', (req, res) => {
+router.post('/expenses', invoiceUpload, (req, res) => {
   try {
     const { amount, category } = req.body;
     const label = capitalizeFirstText(String(req.body?.label || '').trim());
     const note = capitalizeFirstText(String(req.body?.note || '').trim());
-    if (!label || !amount) return res.status(400).json({ error: 'label and amount required' });
+    if (!label || !Number.isFinite(Number(amount)) || Number(amount) <= 0) { cleanupUploads(req); return res.status(400).json({ error: 'Valid label and positive amount required' }); }
 
     const db = getDb();
     const now = new Date().toISOString();
+    const expenseId = db.transaction(() => {
     const result = db.prepare(`
       INSERT INTO expenses (label, amount, category, note, recorded_by, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(label, parseFloat(amount), category || 'other', note || null, req.user.id, now);
 
-    req.io.emit('expense_added', { id: result.lastInsertRowid, amount: parseFloat(amount) });
-    res.json({ id: result.lastInsertRowid });
+    saveInvoices(db, req, result.lastInsertRowid);
+    return result.lastInsertRowid;
+    })();
+    req.io.emit('expense_added', { id: expenseId, amount: parseFloat(amount) });
+    res.json({ id: expenseId });
   } catch (err) {
+    cleanupUploads(req);
     console.error('[caisse/expenses POST]', err);
     res.status(500).json({ error: err.message });
   }
 });
 
 // ── PUT /api/caisse/expenses/:id — admin only ────────────────────────────────
-router.put('/expenses/:id', requireStrictAdmin, (req, res) => {
+router.put('/expenses/:id', requireStrictAdmin, invoiceUpload, (req, res) => {
   try {
     const { amount, category } = req.body;
     const label = capitalizeFirstText(String(req.body?.label || '').trim());
     const note = capitalizeFirstText(String(req.body?.note || '').trim());
-    if (!label || !amount) return res.status(400).json({ error: 'label and amount required' });
+    if (!label || !Number.isFinite(Number(amount)) || Number(amount) <= 0) { cleanupUploads(req); return res.status(400).json({ error: 'Valid label and positive amount required' }); }
 
     const db = getDb();
     const existing = db.prepare('SELECT * FROM expenses WHERE id=?').get(req.params.id);
-    if (!existing) return res.status(404).json({ error: 'Expense not found' });
+    if (!existing) { cleanupUploads(req); return res.status(404).json({ error: 'Expense not found' }); }
+    const removedIds = JSON.parse(req.body.removed_file_ids || '[]');
+    if (!Array.isArray(removedIds) || removedIds.some(id => !Number.isSafeInteger(id))) { cleanupUploads(req); return res.status(400).json({ error: 'Invalid invoice IDs' }); }
 
+    const removedFiles = [];
+    db.transaction(() => {
     db.prepare(`
       UPDATE expenses
       SET label=?, amount=?, category=?, note=?
       WHERE id=?
     `).run(label, parseFloat(amount), category || 'other', note || null, req.params.id);
 
+    saveInvoices(db, req, Number(req.params.id));
+    for (const id of removedIds) {
+      const file = db.prepare('SELECT * FROM expense_files WHERE id=? AND expense_id=?').get(id, req.params.id);
+      if (file) {
+        db.prepare('DELETE FROM expense_files WHERE id=?').run(id);
+        removedFiles.push(file);
+      }
+    }
+    })();
+    for (const file of removedFiles) { try { fs.unlinkSync(path.join(invoiceDir, path.basename(file.file_path))); } catch (_) {} }
     req.io.emit('expense_added', { id: Number(req.params.id), amount: parseFloat(amount), updated: true });
     res.json({ ok: true });
   } catch (err) {
+    cleanupUploads(req);
     console.error('[caisse/expenses PUT]', err);
     res.status(500).json({ error: err.message });
   }
@@ -222,7 +288,14 @@ router.put('/expenses/:id', requireStrictAdmin, (req, res) => {
 // ── DELETE /api/caisse/expenses/:id — admin only ────────────────────────────
 router.delete('/expenses/:id', requireStrictAdmin, (req, res) => {
   try {
-    getDb().prepare('DELETE FROM expenses WHERE id=?').run(req.params.id);
+    const db = getDb();
+    const files = db.prepare('SELECT * FROM expense_files WHERE expense_id=?').all(req.params.id);
+    db.transaction(() => {
+      db.prepare('DELETE FROM expense_files WHERE expense_id=?').run(req.params.id);
+      db.prepare('DELETE FROM expenses WHERE id=?').run(req.params.id);
+    })();
+    for (const file of files) { try { fs.unlinkSync(path.join(invoiceDir, path.basename(file.file_path))); } catch (_) {} }
+    req.io.emit('expense_added', { id: Number(req.params.id), deleted: true });
     res.json({ ok: true });
   } catch (err) {
     console.error('[caisse/expenses DELETE]', err);

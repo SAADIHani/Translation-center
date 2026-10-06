@@ -1,7 +1,7 @@
 {
   "name": "translation-center-app",
   "version": "1.0.0",
-  "description": "Tradexa — local-network desktop application",
+  "description": "Tradexa \u2014 local-network desktop application",
   "main": "electron/main.js",
   "scripts": {
     "ensure:electron": "node scripts/ensure-electron-runtime.js",
@@ -20,7 +20,8 @@
     "preview": "vite preview",
     "electron": "npm run ensure:electron && npm run sign:electron && node scripts/run-electron.js .",
     "server": "node electron/server.js",
-    "postinstall": "npm run ensure:electron && npm run sign:electron && electron-rebuild -f -w better-sqlite3"
+    "postinstall": "npm run ensure:electron && npm run sign:electron && electron-rebuild -f -w better-sqlite3",
+    "test:workflow": "node scripts/workflow-smoke.js"
   },
   "keywords": [],
   "author": "Tradexa",

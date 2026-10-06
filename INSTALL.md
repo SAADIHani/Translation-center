@@ -55,7 +55,7 @@ On **macOS**, the `.dmg` itself does not show this choice. Translation Center no
 
 7. Verify the service is up:
    ```
-   sc query TranslationCenterService
+   sc query translationcenterservice.exe
    curl http://localhost:3001/api/health
    ```
    Expected: `{"ok":true,"service":"translation-center","mode":"service"}`
@@ -134,14 +134,14 @@ type "C:\ProgramData\TranslationCenter\install-secret"
 
 ### Restart the service
 ```
-sc stop TranslationCenterService
-sc start TranslationCenterService
+sc stop translationcenterservice.exe
+sc start translationcenterservice.exe
 ```
 Or use **services.msc** → `TranslationCenterService`.
 
 ### Check service status
 ```
-sc query TranslationCenterService
+sc query translationcenterservice.exe
 ```
 
 ### View live logs
@@ -187,16 +187,16 @@ Replace `D:\Backups\...` with an external drive, NAS share, or a cloud-sync fold
 
 ### Manual backup before any major change
 
-1. Stop the service: `sc stop TranslationCenterService`
+1. Stop the service: `sc stop translationcenterservice.exe`
 2. Copy the whole `C:\ProgramData\TranslationCenter\` folder somewhere safe.
-3. Restart: `sc start TranslationCenterService`
+3. Restart: `sc start translationcenterservice.exe`
 
 ### Restore on a new PC
 
 1. Install Translation Center in **Server** mode on the new PC (do not finish the wizard yet).
-2. Stop the service: `sc stop TranslationCenterService`
+2. Stop the service: `sc stop translationcenterservice.exe`
 3. Replace `C:\ProgramData\TranslationCenter\` with your backup.
-4. Start the service: `sc start TranslationCenterService`
+4. Start the service: `sc start translationcenterservice.exe`
 5. **Important**: the activation key is bound to the old PC's hardware. Request a new key from the developer using the new machine's Activation ID.
 6. On every client, do **Settings → Reset connection** (the install secret stayed the same since it's part of the backup).
 
@@ -239,7 +239,7 @@ It does **not** remove `C:\ProgramData\TranslationCenter\` (your data). Delete i
 
 ### Service won't start
 - Check `daemon.err.log`.
-- Common cause: another instance of the app already listening on 3001. Kill it: `taskkill /F /IM TranslationCenterDesktop.exe` then `sc start TranslationCenterService`.
+- Common cause: another instance of the app already listening on 3001. Quit Tradexa from its tray icon, then run `sc start translationcenterservice.exe`.
 - If `better-sqlite3` errors → the app's Electron runtime is missing. Reinstall.
 
 ### "Trial expired" right after install
@@ -274,7 +274,7 @@ It does **not** remove `C:\ProgramData\TranslationCenter\` (your data). Delete i
 | Install secret | `C:\ProgramData\TranslationCenter\install-secret` |
 | Data folder | `C:\ProgramData\TranslationCenter\` |
 | Service name | `TranslationCenterService` |
-| Restart service | `sc stop TranslationCenterService && sc start TranslationCenterService` |
+| Restart service | `sc stop translationcenterservice.exe && sc start translationcenterservice.exe` |
 | Logs | `C:\ProgramData\TranslationCenter\logs\daemon.out.log` |
 | Reset client connection | App → Settings → **Reset connection** |
 | Activation page | App → Settings → **Activation** |

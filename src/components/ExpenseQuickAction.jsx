@@ -1,9 +1,20 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import InvoiceAttachments, { expenseFormData } from './InvoiceAttachments';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { canAccessCaisse } from '../utils/permissions';
+
+const EXPENSE_CATEGORIES = [
+  { value: 'consumable', label: 'Consommables' },
+  { value: 'salary', label: 'Salaires' },
+  { value: 'rent', label: 'Loyer' },
+  { value: 'utility', label: 'Charges' },
+  { value: 'equipment', label: 'Équipement' },
+  { value: 'other', label: 'Autre' },
+];
 
 export default function ExpenseQuickAction() {
   const { t } = useTranslation();
@@ -12,9 +23,11 @@ export default function ExpenseQuickAction() {
   const currency = t('common.currency');
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [files, setFiles] = useState([]);
   const [form, setForm] = useState({
     label: '',
     amount: '',
+    category: 'other',
     note: '',
   });
 
@@ -30,9 +43,10 @@ export default function ExpenseQuickAction() {
 
     setSaving(true);
     try {
-      await api.addExpense({ ...form, category: 'other' });
+      await api.addExpense(expenseFormData(form, files));
+      setFiles([]);
       addToast(t('expenses.added', 'Expense recorded'), 'success');
-      setForm({ label: '', amount: '', note: '' });
+      setForm({ label: '', amount: '', category: 'other', note: '' });
       setOpen(false);
     } catch (error) {
       addToast(error.message, 'error');
@@ -51,7 +65,7 @@ export default function ExpenseQuickAction() {
         + {t('expenses.addButton', 'Add Expense')}
       </button>
 
-      {open && (
+      {open && createPortal(
         <div className="modal-overlay" onClick={() => setOpen(false)}>
           <div className="modal" onClick={(event) => event.stopPropagation()} style={{ maxWidth: 480 }}>
             <div className="modal-header">
@@ -78,6 +92,18 @@ export default function ExpenseQuickAction() {
                 />
               </div>
               <div>
+                <label className="form-label">{t('expenses.category', 'Catégorie')}</label>
+                <select
+                  className="input"
+                  value={form.category}
+                  onChange={(event) => setForm((current) => ({ ...current, category: event.target.value }))}
+                >
+                  {EXPENSE_CATEGORIES.map((category) => (
+                    <option key={category.value} value={category.value}>{category.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
                 <label className="form-label">{t('tasks.notes')}</label>
                 <textarea
                   className="input"
@@ -87,6 +113,7 @@ export default function ExpenseQuickAction() {
                   style={{ resize: 'vertical' }}
                 />
               </div>
+              <InvoiceAttachments files={files} onChange={setFiles} disabled={saving} />
             </div>
             <div className="modal-footer">
               <button className="btn btn-ghost" onClick={() => setOpen(false)}>{t('common.cancel')}</button>
@@ -95,7 +122,8 @@ export default function ExpenseQuickAction() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

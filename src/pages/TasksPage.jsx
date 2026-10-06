@@ -10,12 +10,14 @@ import PaginationControls from '../components/PaginationControls';
 import { getPresetRange, isWithinDateRange, paginate } from '../utils/dateFilters';
 import { summarizeTranslationPairs } from '../utils/translationPairs';
 import { capitalizeFirst } from '../utils/textFormat';
+import { matchesTaskSearch, sortTasks } from '../utils/taskSearch';
+import TaskSortSelect from '../components/TaskSortSelect';
 import { canCreateTasks } from '../utils/permissions';
 
 // Tabs visible per role
 const ADMIN_STATUSES      = ['all','received','advance_paid','assigned','in_progress','in_review','validating','validated','completed','returned','cancelled'];
-const TRANSLATOR_STATUSES = ['all','assigned','in_progress','validating','validated','completed','returned','cancelled'];
-const SENIOR_STATUSES     = ['all','assigned','in_progress','in_review','validating','validated','completed','returned','cancelled'];
+const TRANSLATOR_STATUSES = ['all','assigned','in_progress','in_review','validating','validated','completed','returned','cancelled'];
+const SENIOR_STATUSES     = ADMIN_STATUSES;
 const ASSIGNEE_ALL = 'all';
 const ASSIGNEE_UNASSIGNED = '__unassigned';
 const TASK_FILTERS_STORAGE_KEY = 'tc_tasks_filters_v1';
@@ -39,16 +41,16 @@ function writeStoredTaskFilters(filters) {
 
 function getInitialTaskFilters(searchParams) {
   const stored = readStoredTaskFilters();
-  const fallbackRange = getPresetRange('year');
 
   return {
     activeTab: typeof stored?.activeTab === 'string' ? stored.activeTab : 'all',
     search: typeof stored?.search === 'string' ? stored.search : '',
-    datePreset: typeof stored?.datePreset === 'string' ? stored.datePreset : 'year',
-    from: typeof stored?.from === 'string' ? stored.from : fallbackRange.from,
-    to: typeof stored?.to === 'string' ? stored.to : fallbackRange.to,
+    datePreset: 'all',
+    from: '',
+    to: '',
+    sort: ['date_desc', 'date_asc', 'name_asc', 'name_desc'].includes(stored?.sort) ? stored.sort : 'date_desc',
     assigneeFilter: typeof stored?.assigneeFilter === 'string' ? stored.assigneeFilter : ASSIGNEE_ALL,
-    showOverdueOnly: searchParams.get('overdue') === '1' || stored?.showOverdueOnly === true,
+    showOverdueOnly: searchParams.get('overdue') === '1',
   };
 }
 
@@ -65,17 +67,19 @@ export default function TasksPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [activeTab, setActiveTab] = useState(initialFilters.activeTab);
   const [search, setSearch] = useState(initialFilters.search);
+  const [sort, setSort] = useState(initialFilters.sort);
   const [datePreset, setDatePreset] = useState(initialFilters.datePreset);
   const [from, setFrom] = useState(initialFilters.from);
   const [to, setTo] = useState(initialFilters.to);
   const [assigneeFilter, setAssigneeFilter] = useState(initialFilters.assigneeFilter);
   const [page, setPage] = useState(1);
-  const showOverdueOnly = searchParams.get('overdue') === '1';
+  const [showOverdueOnly, setShowOverdueOnly] = useState(initialFilters.showOverdueOnly);
 
   const STATUSES =
     user.role === 'translator' ? TRANSLATOR_STATUSES :
     user.role === 'senior'     ? SENIOR_STATUSES :
     ADMIN_STATUSES; // admin + reception
+  const canViewFinancialColumns = ['admin', 'reception', 'senior'].includes(user.role);
 
   const fetchTasks = useCallback(async ({ showLoading = true, notifyError = false } = {}) => {
     if (showLoading) setLoading(true);
@@ -117,11 +121,8 @@ export default function TasksPage() {
   }
 
   useEffect(() => {
-    if (searchParams.get('overdue') || !initialFilters.showOverdueOnly) return;
-    const nextParams = new URLSearchParams(searchParams);
-    nextParams.set('overdue', '1');
-    setSearchParams(nextParams, { replace: true });
-  }, [initialFilters.showOverdueOnly, searchParams, setSearchParams]);
+    setShowOverdueOnly(searchParams.get('overdue') === '1');
+  }, [searchParams]);
 
   useEffect(() => {
     if (STATUSES.includes(activeTab)) return;
@@ -136,13 +137,14 @@ export default function TasksPage() {
     writeStoredTaskFilters({
       activeTab,
       search,
+      sort,
       datePreset,
       from,
       to,
       assigneeFilter,
       showOverdueOnly,
     });
-  }, [activeTab, search, datePreset, from, to, assigneeFilter, showOverdueOnly]);
+  }, [activeTab, search, sort, datePreset, from, to, assigneeFilter, showOverdueOnly]);
 
   const assigneeOptions = useMemo(() => {
     const people = new Map();
@@ -169,42 +171,37 @@ export default function TasksPage() {
     return Number.isFinite(deadline) && deadline < Date.now();
   };
 
-  const overdueCount = tasks.filter(isOverdue).length;
-
-  const filtered = tasks.filter(task => {
-    const matchTab = activeTab === 'all' || task.status === activeTab;
-    const q = search.toLowerCase();
-    const pairSummary = summarizeTranslationPairs(task).toLowerCase();
-    const matchSearch = !q || task.client_name?.toLowerCase().includes(q) ||
-      pairSummary.includes(q) ||
-      String(task.id).includes(q);
+  const matchesVisibleFiltersWithoutStatus = (task) => {
+    const matchSearch = matchesTaskSearch(task, search);
     const matchDate = showOverdueOnly ? true : isWithinDateRange(task.created_at, from, to);
     const matchAssignee =
       assigneeFilter === ASSIGNEE_ALL ||
       (assigneeFilter === ASSIGNEE_UNASSIGNED
         ? !task.assigned_to
         : String(task.assigned_to) === assigneeFilter);
+    return matchSearch && matchDate && matchAssignee;
+  };
+
+  const overdueCount = tasks.filter((task) => matchesVisibleFiltersWithoutStatus(task) && isOverdue(task)).length;
+
+  const matchesActiveFilters = (task) => {
+    const matchVisibleFilters = matchesVisibleFiltersWithoutStatus(task);
     const matchOverdue = !showOverdueOnly || isOverdue(task);
-    return matchTab && matchSearch && matchDate && matchAssignee && matchOverdue;
+    return matchVisibleFilters && matchOverdue;
+  };
+
+  const filtered = tasks.filter(task => {
+    const matchTab = activeTab === 'all' || task.status === activeTab;
+    return matchTab && matchesActiveFilters(task);
   });
 
-  const sortedTasks = [...filtered].sort((a, b) => {
-    const aIsPriority = a.status === 'advance_paid';
-    const bIsPriority = b.status === 'advance_paid';
-
-    if (aIsPriority !== bIsPriority) return aIsPriority ? -1 : 1;
-    if (!aIsPriority && !bIsPriority) return 0;
-
-    const aDeadline = a.deadline ? new Date(a.deadline).getTime() : Number.POSITIVE_INFINITY;
-    const bDeadline = b.deadline ? new Date(b.deadline).getTime() : Number.POSITIVE_INFINITY;
-
-    if (aDeadline !== bDeadline) return aDeadline - bDeadline;
-    return 0;
-  });
+  const sortedTasks = sortTasks(filtered, sort);
 
   const { pageItems, totalPages, currentPage } = paginate(sortedTasks, page, 12);
 
-  const countByStatus = (s) => tasks.filter(task => task.status === s).length;
+  const countByStatus = (status) => tasks.filter((task) => (
+    (status === 'all' || task.status === status) && matchesActiveFilters(task)
+  )).length;
 
   const getDeadlineUrgency = (task) => {
     if (task.status !== 'advance_paid' || !task.deadline) return null;
@@ -238,8 +235,11 @@ export default function TasksPage() {
   }
 
   function handleOverdueToggle(event) {
+    const checked = event.target.checked;
+    setShowOverdueOnly(checked);
+
     const nextParams = new URLSearchParams(searchParams);
-    if (event.target.checked) {
+    if (checked) {
       nextParams.set('overdue', '1');
     } else {
       nextParams.delete('overdue');
@@ -273,7 +273,7 @@ export default function TasksPage() {
             <input
               placeholder={t('tasks.searchPlaceholder')}
               value={search}
-              onChange={e => setSearch(e.target.value)}
+              onChange={e => { setSearch(e.target.value); setPage(1); }}
             />
           </div>
           {canCreateTasks(user.role) && (
@@ -295,6 +295,7 @@ export default function TasksPage() {
             onFromChange={(value) => { setDatePreset('custom'); setFrom(value); setPage(1); }}
             onToChange={(value) => { setDatePreset('custom'); setTo(value); setPage(1); }}
           />
+          <TaskSortSelect value={sort} onChange={value => { setSort(value); setPage(1); }} />
           {user.role !== 'translator' && (
             <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ color: 'var(--text-3)', fontSize: 12, fontWeight: 600 }}>
@@ -322,7 +323,7 @@ export default function TasksPage() {
           {STATUSES.map(s => (
             <button key={s} className={`tab${activeTab === s ? ' active' : ''}`} onClick={() => setActiveTab(s)}>
               {s === 'all' ? t('common.all') : t(`status.${s}`)}
-              <span className="tab-count">{s === 'all' ? tasks.length : countByStatus(s)}</span>
+              <span className="tab-count">{countByStatus(s)}</span>
             </button>
           ))}
         </div>
@@ -332,7 +333,7 @@ export default function TasksPage() {
         ) : sortedTasks.length === 0 ? (
           <div className="empty-state">
             <div className="empty-icon">📭</div>
-            <p>{t('tasks.noTasks')}</p>
+            <p>{tasks.length > 0 ? t('tasks.noTasksForFilters', 'No tasks match the current filters. Try Year or clear the search.') : t('tasks.noTasks')}</p>
           </div>
         ) : (
           <div className="card" style={{ padding: 0 }}>
@@ -344,17 +345,17 @@ export default function TasksPage() {
                     <th>{t('tasks.client')}</th>
                     <th>Languages</th>
                     <th>{t('tasks.deadline')}</th>
-                    {(user.role === 'admin' || user.role === 'reception') && <th>{t('tasks.totalPrice')}</th>}
-                    {(user.role === 'admin' || user.role === 'reception') && <th>{t('tasks.remaining')}</th>}
+                    {canViewFinancialColumns && <th>{t('tasks.totalPrice')}</th>}
+                    {canViewFinancialColumns && <th>{t('tasks.remaining')}</th>}
                     <th>{t('tasks.status')}</th>
                     {user.role !== 'translator' && <th>{t('tasks.assignedTo')}</th>}
                     <th>{t('common.actions')}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {pageItems.map(task => (
+                  {pageItems.map((task, index) => (
                     <tr key={task.id} style={{ cursor: 'pointer' }} onClick={() => navigate(`/tasks/${task.id}`)}>
-                      <td className="text-sm text-muted">#{String(task.id).padStart(4,'0')}</td>
+                      <td className="text-sm text-muted">{(currentPage - 1) * 12 + index + 1}</td>
                       <td>
                         <div className="font-bold">{capitalizeFirst(task.client_name)}</div>
                         {isOverdue(task) && (
@@ -365,8 +366,8 @@ export default function TasksPage() {
                       </td>
                       <td className="text-sm">{summarizeTranslationPairs(task)}</td>
                        <td className="text-sm text-muted" style={getDeadlineStyle(task)}>{task.deadline ? new Date(task.deadline).toLocaleDateString() : '—'}</td>
-                      {(user.role === 'admin' || user.role === 'reception') && <td className="text-sm text-muted">{(task.total_price || 0).toLocaleString()} {currency}</td>}
-                      {(user.role === 'admin' || user.role === 'reception') && (
+                      {canViewFinancialColumns && <td className="text-sm text-muted">{(task.total_price || 0).toLocaleString()} {currency}</td>}
+                      {canViewFinancialColumns && (
                         <td className="text-sm">
                           <span style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)', fontWeight: 600 }}>
                             {(task.remaining_amount || 0).toLocaleString()} {currency}

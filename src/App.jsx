@@ -36,8 +36,7 @@ function PrivateRoute({ children, roles }) {
   if (!user) return <Navigate to="/login" replace />;
   if (roles && !roles.includes(user.role)) {
     // Redirect to the role's home instead of looping back to /
-    if (user.role === 'senior') return <Navigate to="/validation-queue" replace />;
-    if (user.role === 'reception') return <Navigate to="/tasks" replace />;
+    if (user.role === 'senior' || user.role === 'reception') return <Navigate to="/tasks" replace />;
     return <Navigate to="/tasks" replace />;
   }
   return children;
@@ -46,8 +45,7 @@ function PrivateRoute({ children, roles }) {
 // Returns the correct home path for a given role
 function homeFor(role) {
   if (role === 'admin')     return '/';
-  if (role === 'senior')    return '/validation-queue';
-  return '/tasks'; // translator + reception
+  return '/tasks'; // translator + reception + senior
 }
 
 function AppRoutes() {
@@ -60,9 +58,7 @@ function AppRoutes() {
         <Route path="/" element={<PrivateRoute><AppLayout /></PrivateRoute>}>
           {/* Index: admin → Dashboard, others → their home */}
           <Route index element={
-            user?.role === 'admin'      ? <DashboardPage /> :
-            user?.role === 'senior'     ? <Navigate to="/validation-queue" replace /> :
-                                          <Navigate to="/tasks" replace />
+            user?.role === 'admin' ? <DashboardPage /> : <Navigate to="/tasks" replace />
           } />
           <Route path="tasks" element={<TasksPage />} />
           <Route path="tasks/new" element={canCreateTasks(role) ? <NewTaskPage /> : <Navigate to={homeFor(role)} replace />} />

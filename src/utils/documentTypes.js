@@ -1,4 +1,4 @@
-export const DOCUMENT_FILE_ACCEPT = '.docx,.doc,.pdf,.txt,.odt,.html,.htm,.jpg,.jpeg,.png,.tif,.tiff';
+export const DOCUMENT_FILE_ACCEPT = '.docx,.doc,.rtf,.pdf,.txt,.odt,.html,.htm,.jpg,.jpeg,.png,.tif,.tiff,.bmp,.webp';
 
 export function createEmptyDocumentEntry() {
   return {
@@ -30,22 +30,16 @@ export function isBlankDocumentEntry(entry) {
 
 export function hasPartialDocumentEntry(entry) {
   const files = getDocumentEntryFiles(entry);
-  const hasAnyValue = Boolean(entry?.category_key || entry?.document_type_id || files.length);
-  if (!hasAnyValue) return false;
-  return !entry?.category_key || !entry?.document_type_id || !getDocumentEntryQuantity(entry) || files.length === 0;
+  if (files.length === 0) return false;
+  return !entry?.category_key || !entry?.document_type_id || !getDocumentEntryQuantity(entry);
 }
 
-export function hasDocumentEntryFileCountMismatch(entry) {
-  if (isBlankDocumentEntry(entry)) return false;
-  const quantity = getDocumentEntryQuantity(entry);
-  if (!quantity) return false;
-  const files = getDocumentEntryFiles(entry);
-  if (files.length === 0) return false;
-  return files.length !== quantity;
+export function hasDocumentEntryFileCountMismatch() {
+  return false;
 }
 
 export function getFilledDocumentEntries(entries = []) {
-  return entries.filter((entry) => !isBlankDocumentEntry(entry));
+  return entries.filter((entry) => getDocumentEntryFiles(entry).length > 0);
 }
 
 export function getExpandedDocumentUploadEntries(entries = []) {

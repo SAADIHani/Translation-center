@@ -12,9 +12,7 @@ import {
   normalizeServerFilePath,
 } from '../utils/translationWorkspace';
 
-function isValidAlgerianPhone(value) {
-  return /^(0)(5|6|7)\d{8}$/.test(String(value || '').replace(/\s+/g, ''));
-}
+import { isValidPhoneNumber } from '../utils/phone';
 
 function getSharedTranslationTask(tasks = []) {
   return tasks.find((task) => task.status === 'completed')
@@ -28,6 +26,7 @@ function ClientModal({ client, onClose, onSave }) {
   const [form, setForm] = useState({
     full_name: client?.full_name || '',
     phone: client?.phone || '',
+    phone2: client?.phone2 || '',
     email: client?.email || '',
     is_blacklisted: Boolean(client?.is_blacklisted),
     blacklist_note: client?.blacklist_note || '',
@@ -56,12 +55,17 @@ function ClientModal({ client, onClose, onSave }) {
               />
             </div>
             <div>
-              <label className="form-label">{t('clients.phone', 'Phone Number')}</label>
+              <label className="form-label">{t('clients.phone', 'Phone Number')} {t('common.optional', '(optional)')}</label>
               <input
                 className="input"
                 value={form.phone}
                 onChange={(event) => setForm((current) => ({ ...current, phone: event.target.value }))}
               />
+            </div>
+            <div>
+              <label className="form-label">{t('clients.phone2')} {t('common.optional')}</label>
+              <input className="input" type="tel" value={form.phone2}
+                onChange={e => setForm(current => ({ ...current, phone2: e.target.value }))} placeholder="+33 6 12 34 56 78" />
             </div>
             <div>
               <label className="form-label">{t('clients.email', 'Email')}</label>
@@ -80,25 +84,27 @@ function ClientModal({ client, onClose, onSave }) {
                   onChange={(event) => setForm((current) => ({
                     ...current,
                     is_blacklisted: event.target.checked,
-                    blacklist_note: event.target.checked ? current.blacklist_note : '',
                   }))}
                 />
                 <span>{t('clients.blacklistToggle', 'Blocked client')}</span>
               </label>
               <div className="form-hint">{t('clients.blacklistHint', 'This client will be flagged automatically during future task intake.')}</div>
-              {form.is_blacklisted ? (
-                <div>
-                  <label className="form-label">{t('clients.blacklistReason', 'Block reason')}</label>
-                  <textarea
-                    className="input input-capitalize-first"
-                    rows={3}
-                    value={form.blacklist_note}
-                    onChange={(event) => setForm((current) => ({ ...current, blacklist_note: event.target.value }))}
-                    placeholder={t('clients.blacklistReasonPlaceholder', 'Unpaid balance, abusive behavior, fraudulent documents...')}
-                    style={{ resize: 'vertical' }}
-                  />
-                </div>
-              ) : null}
+              <div>
+                <label className="form-label">{t('clients.blacklistReason', 'Block reason')}</label>
+                <textarea
+                  className="input"
+                  rows={3}
+                  value={form.blacklist_note}
+                  onChange={(event) => setForm((current) => ({ ...current, blacklist_note: event.target.value }))}
+                  placeholder={t('clients.blacklistReasonPlaceholder', 'Unpaid balance, abusive behavior, fraudulent documents...')}
+                  style={{ resize: 'vertical' }}
+                />
+                {!form.is_blacklisted ? (
+                  <div className="form-hint">
+                    {t('clients.blacklistReasonInactiveHint', 'Check blocked client to save this reason.')}
+                  </div>
+                ) : null}
+              </div>
             </div>
           </div>
           <div className="modal-footer">
@@ -171,7 +177,7 @@ export default function ClientsPage() {
       addToast(t('clients.requiredName', 'Client name is required'), 'error');
       return;
     }
-    if (!isValidAlgerianPhone(form.phone)) {
+    if ([form.phone, form.phone2].some(number => number.trim() && !isValidPhoneNumber(number))) {
       addToast(t('clients.phoneInvalid', 'Use a valid Algerian phone number'), 'error');
       return;
     }
@@ -211,7 +217,7 @@ export default function ClientsPage() {
 
     try {
       const prepared = await api.prepareTranslation(task.id);
-      const fileName = prepared.fileName || `${task.client_name || 'translation'}.docx`;
+      const fileName = prepared.fileName || `${task.client_name || 'translation'}.doc`;
       const workspaceName = getTranslationWorkspaceName(task);
 
       if (window.electronAPI) {
@@ -255,6 +261,7 @@ export default function ClientsPage() {
       const matchesQuery = !query
         || (client.full_name || '').toLowerCase().includes(query)
         || (client.phone || '').toLowerCase().includes(query)
+        || (client.phone2 || '').toLowerCase().includes(query)
         || (client.email || '').toLowerCase().includes(query)
         || (client.blacklist_note || '').toLowerCase().includes(query);
       return matchesStatus && matchesQuery;
@@ -420,6 +427,7 @@ export default function ClientsPage() {
                     <div className="data-panel">
                       <div className="hero-meta-label">{t('clients.phone', 'Phone Number')}</div>
                       <div className="hero-meta-value" style={{ fontSize: 16 }}>{selectedClient.phone || '—'}</div>
+                      {selectedClient.phone2 && <div className="hero-meta-value" style={{ fontSize: 16 }}>{selectedClient.phone2}</div>}
                     </div>
                     <div className="data-panel">
                       <div className="hero-meta-label">{t('clients.email', 'Email')}</div>

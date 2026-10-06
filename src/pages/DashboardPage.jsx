@@ -9,6 +9,7 @@ import DateRangeFilter from '../components/DateRangeFilter';
 import PaginationControls from '../components/PaginationControls';
 import { getPresetRange, paginate } from '../utils/dateFilters';
 import { summarizeTranslationPairs } from '../utils/translationPairs';
+import { formatDeadlineForDisplay } from '../utils/deadlines';
 
 const STATUS_COLORS = {
   received: '#64748b', advance_paid: '#eab308', assigned: '#3b82f6',
@@ -268,7 +269,7 @@ export default function DashboardPage() {
                       <td className="text-muted text-sm">#{String(task.id).padStart(4,'0')}</td>
                       <td className="font-bold">{task.client_name}</td>
                       <td className="text-sm">{summarizeTranslationPairs(task)}</td>
-                      <td className="text-sm text-muted">{new Date(task.deadline).toLocaleDateString()}</td>
+                      <td className="text-sm text-muted">{formatDeadlineForDisplay(task.deadline)}</td>
                       <td><StatusBadge status={task.status} /></td>
                       <td className="text-sm text-muted">{task.assigned_to_name || '—'}</td>
                     </tr>

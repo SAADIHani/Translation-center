@@ -11,7 +11,9 @@ const {
   capitalizeFirstText,
   getClientTranslationFileDefaults,
   getClientWorkspaceDefaults,
+  buildDocParagraphs,
   computeFileHash,
+  extractFileText,
   getDataAbsolutePath,
   getTaskOriginalsFolderDefaults,
   joinRelativeStoragePath,
@@ -22,9 +24,20 @@ const {
   writeWordFile,
 } = require('../taskHelpers');
 
-router.use(requireAuth);
+const { canAccessTask } = require('../middleware');
+const { captureUndo, getUndoAction, undoTaskAction } = require('../taskUndo');
 
-const ALLOWED_EXTENSIONS = new Set(['.docx', '.doc', '.pdf', '.txt', '.odt', '.html', '.htm', '.jpg', '.jpeg', '.png', '.tif', '.tiff']);
+router.use(requireAuth);
+router.use((req, res, next) => {
+  const id = req.path.match(/^\/(\d+)(?:\/|$)/)?.[1];
+  if (id) {
+    const task = getDb().prepare('SELECT * FROM tasks WHERE id=?').get(id);
+    if (task && !canAccessTask(req.user, task)) return res.status(403).json({ error: 'Forbidden' });
+  }
+  captureUndo(getDb(), req, res, next);
+});
+
+const ALLOWED_EXTENSIONS = new Set(['.docx', '.doc', '.rtf', '.pdf', '.txt', '.odt', '.html', '.htm', '.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp', '.webp']);
 
 function ensureTempDir() {
   const tmpDir = path.join(DATA_DIR, 'tmp');
@@ -48,7 +61,7 @@ function sanitize(str) {
 }
 
 function makeSafeFileName(originalName, takenNames = new Set()) {
-  const ext = path.extname(originalName || '').toLowerCase() || '.docx';
+  const ext = path.extname(originalName || '').toLowerCase() || '.doc';
   const baseName = sanitize(path.basename(originalName || 'document', ext)) || 'document';
   let fileName = `${baseName}${ext}`;
   let index = 1;
@@ -113,22 +126,24 @@ function insertOriginalTaskFile(db, {
   taskId,
   storagePath,
   fileName,
+  originalName,
   uploadedBy,
   uploadedAt,
   documentType,
 }) {
   db.prepare(`
     INSERT INTO task_files (
-      task_id, file_type, file_name, file_path,
+      task_id, file_type, file_name, file_path, original_name,
       document_type_id, document_type_name, document_type_category_key, document_type_category_label,
       uploaded_by, uploaded_at
     )
-    VALUES (?,?,?,?,?,?,?,?,?,?)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)
   `).run(
     taskId,
     'original',
     fileName,
     storagePath,
+    originalName || fileName,
     documentType?.id || null,
     documentType?.name || null,
     documentType?.category_key || null,
@@ -189,6 +204,8 @@ function taskSelectSql(extraWhere = '') {
       u3.name as created_by_name,
       c.full_name as client_full_name,
       c.phone as client_directory_phone,
+      c.phone2 as client_directory_phone2,
+      (SELECT group_concat(file_name || ' ' || COALESCE(original_name, '') || ' ' || COALESCE(document_type_name, ''), ' ') FROM task_files WHERE task_id=t.id) as file_search_text,
       c.email as client_directory_email,
       dc.name as delivery_company_name,
       COALESCE(pay.total_paid, 0) as payments_total,
@@ -231,6 +248,10 @@ function canWorkAssignedTask(user, task) {
 
 function canPerformTaskWorkAction(user, task) {
   return user?.role === 'admin' || canWorkAssignedTask(user, task);
+}
+
+function canUseReceptionTaskActions(user) {
+  return ['admin', 'reception', 'senior'].includes(user?.role);
 }
 
 function getActingWorkerId(user, task) {
@@ -370,24 +391,13 @@ router.get('/', (req, res) => {
   let sql = taskSelectSql();
   const params = [];
 
-  // Translators: only their own tasks, only relevant statuses
+  // Assigned tasks and submitted work remain visible throughout the workflow.
   if (role === 'translator') {
-    sql += ` AND t.assigned_to = ?
-             AND t.status IN ('assigned','in_progress','validating','validated','returned','cancelled')`;
-    params.push(userId);
+    sql += ` AND (t.assigned_to = ? OR EXISTS (SELECT 1 FROM task_work_records w WHERE w.task_id=t.id AND w.user_id=? AND w.work_type='translation'))`;
+    params.push(userId, userId);
   }
 
-  // Seniors: only tasks they are related to (validated_by = them OR unclaimed in_review)
-  if (role === 'senior') {
-    sql += ` AND (
-      (t.assigned_to = ? AND t.status IN ('assigned','in_progress','in_review','validating','validated','completed','returned','cancelled'))
-      OR (t.validated_by = ? AND t.status IN ('in_review','validating','validated','completed','returned','cancelled'))
-      OR (t.status = 'in_review' AND (t.validated_by IS NULL OR t.validated_by = ?))
-    )`;
-    params.push(userId, userId, userId);
-  }
-
-  // Admin and reception: see all tasks (no extra filter)
+  // Admin, reception, and senior: see all tasks (no extra filter)
 
   if (status) { sql += ' AND t.status=?'; params.push(status); }
   sql += ' ORDER BY t.created_at DESC';
@@ -398,9 +408,11 @@ router.get('/', (req, res) => {
 // GET /api/tasks/validation-queue — all in_review tasks (not locked to someone else)
 router.get('/validation-queue', (req, res) => {
   const db = getDb();
+  if (!canUseReceptionTaskActions(req.user)) return res.status(403).json({ error: 'Forbidden' });
   const userId = req.user.id;
   const tasks = attachTranslationPairs(db, db.prepare(`
     SELECT t.*,
+      (SELECT group_concat(file_name || ' ' || COALESCE(original_name, '') || ' ' || COALESCE(document_type_name, ''), ' ') FROM task_files WHERE task_id=t.id) as file_search_text,
       u1.name as assigned_to_name,
       u3.name as created_by_name
     FROM tasks t
@@ -444,11 +456,30 @@ router.get('/:id', (req, res) => {
     ? db.prepare('SELECT * FROM clients WHERE id=?').get(task.client_id)
     : null;
 
-  res.json({ ...task, client, files, history, feedbacks, payments });
+  res.json({ ...task, client, files, history, feedbacks, payments, undo_action: getUndoAction(db, task.id, req.user) });
+});
+
+router.patch('/:id/undo', (req, res) => {
+  try {
+    const status = undoTaskAction(getDb(), Number(req.params.id), req.user, req.body?.action_id);
+    req.io.emit('task_updated', { taskId: Number(req.params.id), status });
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message });
+  }
 });
 
 // POST /api/tasks — create task with optional file upload
 router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file', maxCount: 1 }]), (req, res) => {
+  res.on('finish', () => {
+    if (res.statusCode >= 400) {
+      for (const file of getUploadedOriginalFiles(req)) { try { fs.unlinkSync(file.path); } catch (_) {} }
+    }
+  });
+  if (!canUseReceptionTaskActions(req.user)) {
+    return res.status(403).json({ error: 'Admin, reception, or senior only' });
+  }
+
   try {
     const {
       client_id,
@@ -463,7 +494,7 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
       translation_pairs,
     } = req.body || {};
 
-    if (!deadline || total_price === undefined || total_price === null || total_price === '') {
+    if (total_price === undefined || total_price === null || total_price === '') {
       return res.status(400).json({ error: 'Missing required fields' });
     }
     if (parseFloat(total_price) <= 0) {
@@ -471,13 +502,24 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
     }
 
     const db = getDb();
+    const documentCount = req.body.document_count === undefined ? null : Number(req.body.document_count);
+    const deliveryFee = Number(req.body.delivery_fee || 0);
+    const translationPrice = Number(total_price);
+    if (!Number.isFinite(translationPrice) || translationPrice <= 0 || !Number.isFinite(deliveryFee) || deliveryFee < 0
+      || (documentCount !== null && (!Number.isSafeInteger(documentCount) || documentCount < 1))) {
+      return res.status(400).json({ error: 'Valid translation price, delivery fee and document count are required' });
+    }
     const translationPairs = parseTranslationPairs(translation_pairs);
+    const normalizedDeadline = deadline ? String(deadline).trim() : null;
     const normalizedBroughtBy = capitalizeFirstText(String(brought_by || '').trim());
     const normalizedNotes = String(notes || '').trim();
+    const uploadedFiles = getUploadedOriginalFiles(req);
+    const documentEntries = resolveDocumentEntries(db, req.body?.document_entries, uploadedFiles.length);
     const client = upsertClient(db, {
       id: client_id || null,
       full_name: client_name,
       phone: client_phone,
+      ...(req.body.client_phone2 !== undefined ? { phone2: req.body.client_phone2 } : {}),
       email: client_email,
     });
     const now = new Date().toISOString();
@@ -492,7 +534,7 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
     let savedCompletionDeliveryCompanyId = null;
 
     if (completionRecipientType) {
-      if (!['client', 'delivery_company'].includes(completionRecipientType)) {
+      if (!['client', 'delivery_company', 'email'].includes(completionRecipientType)) {
         return res.status(400).json({ error: 'Recipient type is invalid' });
       }
 
@@ -505,6 +547,8 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
         }
         savedCompletionRecipientType = 'delivery_company';
         savedCompletionDeliveryCompanyId = completionDeliveryCompanyId;
+      } else if (completionRecipientType === 'email') {
+        savedCompletionRecipientType = 'email';
       } else {
         savedCompletionRecipientType = 'client';
         savedCompletionRecipientName = completionRecipientName || client.full_name;
@@ -513,23 +557,26 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
 
     const result = db.prepare(`
       INSERT INTO tasks (
-        client_name, client_id, client_phone, client_email,
+        client_name, client_id, client_phone, client_email, client_phone2, document_count, delivery_fee,
         source_language, target_language, deadline, brought_by, notes,
         total_price, advance_amount, status, created_by, created_at, updated_at,
         completion_recipient_type, completion_recipient_name, completion_delivery_company_id
       )
-      VALUES (?,?,?,?,?,?,?,?,?,?,0,'received',?,?,?,?,?,?)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0,'received',?,?,?,?,?,?)
     `).run(
       client.full_name,
       client.id,
       client.phone,
       client.email,
+      client.phone2,
+      documentCount,
+      deliveryFee,
       firstPair.source_language,
       firstPair.target_language,
-      deadline,
+      normalizedDeadline,
       normalizedBroughtBy,
       normalizedNotes,
-      parseFloat(total_price) || 0,
+      translationPrice + deliveryFee,
       req.user.id,
       now,
       now,
@@ -549,9 +596,7 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
     const storagePath = clientWorkspace.storagePath;
     db.prepare('UPDATE tasks SET storage_path=? WHERE id=?').run(storagePath, taskId);
 
-    const uploadedFiles = getUploadedOriginalFiles(req);
     if (uploadedFiles.length > 0) {
-      const documentEntries = resolveDocumentEntries(db, req.body?.document_entries, uploadedFiles.length);
       const takenNames = new Set();
       uploadedFiles.forEach((file, index) => {
         const safeName = makeSafeFileName(file.originalname, takenNames);
@@ -562,6 +607,7 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
           taskId,
           storagePath: joinRelativeStoragePath(originalFolder.filePath, safeName),
           fileName: safeName,
+          originalName: file.originalname,
           uploadedBy: req.user.id,
           uploadedAt: now,
           documentType: documentEntries[index],
@@ -581,6 +627,10 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
 
 // PUT /api/tasks/:id — edit task basic info
 router.put('/:id', (req, res) => {
+  if (!canUseReceptionTaskActions(req.user)) {
+    return res.status(403).json({ error: 'Admin, reception, or senior only' });
+  }
+
   try {
     const {
       client_id,
@@ -594,7 +644,7 @@ router.put('/:id', (req, res) => {
       advance_amount,
       translation_pairs,
     } = req.body || {};
-    if (!deadline || total_price === undefined || total_price === null || total_price === '') {
+    if (total_price === undefined || total_price === null || total_price === '') {
       return res.status(400).json({ error: 'Missing required fields' });
     }
     if (parseFloat(total_price) <= 0) {
@@ -605,13 +655,22 @@ router.put('/:id', (req, res) => {
     const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
     if (!task) return res.status(404).json({ error: 'Not found' });
 
+    const documentCount = req.body.document_count === undefined ? null : Number(req.body.document_count);
+    const deliveryFee = Number(req.body.delivery_fee || 0);
+    const translationPrice = Number(total_price);
+    if (!Number.isFinite(translationPrice) || translationPrice <= 0 || !Number.isFinite(deliveryFee) || deliveryFee < 0
+      || (documentCount !== null && (!Number.isSafeInteger(documentCount) || documentCount < 1))) {
+      return res.status(400).json({ error: 'Valid translation price, delivery fee and document count are required' });
+    }
     const translationPairs = parseTranslationPairs(translation_pairs);
+    const normalizedDeadline = deadline ? String(deadline).trim() : null;
     const normalizedBroughtBy = capitalizeFirstText(String(brought_by || '').trim());
     const normalizedNotes = String(notes || '').trim();
     const client = upsertClient(db, {
       id: client_id || task.client_id || null,
       full_name: client_name,
       phone: client_phone,
+      ...(req.body.client_phone2 !== undefined ? { phone2: req.body.client_phone2 } : {}),
       email: client_email,
     });
     const now = new Date().toISOString();
@@ -619,7 +678,7 @@ router.put('/:id', (req, res) => {
 
     db.prepare(`
       UPDATE tasks
-      SET client_name=?, client_id=?, client_phone=?, client_email=?,
+      SET client_name=?, client_id=?, client_phone=?, client_email=?, client_phone2=?, document_count=?, delivery_fee=?,
           source_language=?, target_language=?, deadline=?, brought_by=?, notes=?,
           total_price=?, advance_amount=?, updated_at=?
       WHERE id=?
@@ -628,12 +687,15 @@ router.put('/:id', (req, res) => {
       client.id,
       client.phone,
       client.email,
+      client.phone2,
+      documentCount === null ? task.document_count : documentCount,
+      req.body.delivery_fee === undefined ? task.delivery_fee : deliveryFee,
       firstPair.source_language,
       firstPair.target_language,
-      deadline,
+      normalizedDeadline,
       normalizedBroughtBy,
       normalizedNotes,
-      parseFloat(total_price),
+      translationPrice + (req.body.delivery_fee === undefined ? Number(task.delivery_fee || 0) : deliveryFee),
       advance_amount === undefined || advance_amount === null || advance_amount === ''
         ? task.advance_amount
         : (parseFloat(advance_amount) || 0),
@@ -654,6 +716,10 @@ router.put('/:id', (req, res) => {
 });
 
 router.post('/:id/upload-originals', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file', maxCount: 1 }]), (req, res) => {
+  if (!canUseReceptionTaskActions(req.user)) {
+    return res.status(403).json({ error: 'Admin, reception, or senior only' });
+  }
+
   try {
     const db = getDb();
     const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
@@ -682,6 +748,7 @@ router.post('/:id/upload-originals', upload.fields([{ name: 'files', maxCount: 2
         taskId: task.id,
         storagePath: joinRelativeStoragePath(originalFolder.filePath, safeName),
         fileName: safeName,
+        originalName: file.originalname,
         uploadedBy: req.user.id,
         uploadedAt: now,
         documentType: documentEntries[index],
@@ -699,8 +766,87 @@ router.post('/:id/upload-originals', upload.fields([{ name: 'files', maxCount: 2
   }
 });
 
+router.patch('/:id/files/:fileId', (req, res) => {
+  if (!canUseReceptionTaskActions(req.user)) {
+    return res.status(403).json({ error: 'Admin, reception, or senior only' });
+  }
+
+  const documentTypeId = req.body?.document_type_id ? Number(req.body.document_type_id) : null;
+  if (!Number.isInteger(documentTypeId) || documentTypeId <= 0) {
+    return res.status(400).json({ error: 'A valid document type is required' });
+  }
+
+  const db = getDb();
+  const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
+  if (!task) return res.status(404).json({ error: 'Not found' });
+
+  const file = db.prepare('SELECT * FROM task_files WHERE id=? AND task_id=?').get(req.params.fileId, task.id);
+  if (!file) return res.status(404).json({ error: 'File not found' });
+  if (file.file_type !== 'original') {
+    return res.status(400).json({ error: 'Only original document metadata can be edited here' });
+  }
+
+  const documentType = db.prepare('SELECT id, category_key, category_label, name FROM document_types WHERE id=?').get(documentTypeId);
+  if (!documentType) {
+    return res.status(400).json({ error: 'The selected document no longer exists. Refresh the page and try again.' });
+  }
+
+  const now = new Date().toISOString();
+  db.prepare('UPDATE task_files SET document_type_id=?, document_type_name=?, document_type_category_key=?, document_type_category_label=? WHERE id=?')
+    .run(documentType.id, documentType.name, documentType.category_key, documentType.category_label, file.id);
+  db.prepare('UPDATE tasks SET updated_at=? WHERE id=?').run(now, task.id);
+  db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
+    .run(task.id, req.user.id, task.status, task.status, 'Original document metadata updated', now);
+
+  req.io.emit('task_updated', { taskId: task.id, status: task.status });
+  res.json({ ok: true });
+});
+
+router.delete('/:id/files/:fileId', (req, res) => {
+  if (!canUseReceptionTaskActions(req.user)) {
+    return res.status(403).json({ error: 'Admin, reception, or senior only' });
+  }
+
+  const db = getDb();
+  const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
+  if (!task) return res.status(404).json({ error: 'Not found' });
+
+  const file = db.prepare('SELECT * FROM task_files WHERE id=? AND task_id=?').get(req.params.fileId, task.id);
+  if (!file) return res.status(404).json({ error: 'File not found' });
+  if (file.file_type !== 'original') {
+    return res.status(400).json({ error: 'Only original documents can be deleted here' });
+  }
+
+  const now = new Date().toISOString();
+  const storageRoot = getDataAbsolutePath('storage');
+  const references = db.prepare('SELECT COUNT(*) as c FROM task_files WHERE file_path=? AND id<>?').get(file.file_path, file.id);
+  if ((references?.c || 0) === 0 && file.file_path) {
+    const absPath = getDataAbsolutePath(file.file_path);
+    if (fs.existsSync(absPath)) {
+      try {
+        fs.unlinkSync(absPath);
+        pruneEmptyDirectories(path.dirname(absPath), storageRoot);
+      } catch (error) {
+        return res.status(500).json({ error: error.message });
+      }
+    }
+  }
+
+  db.prepare('DELETE FROM task_files WHERE id=?').run(file.id);
+  db.prepare('UPDATE tasks SET updated_at=? WHERE id=?').run(now, task.id);
+  db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
+    .run(task.id, req.user.id, task.status, task.status, 'Original document deleted: ' + file.file_name, now);
+
+  req.io.emit('task_updated', { taskId: task.id, status: task.status });
+  res.json({ ok: true });
+});
+
 // PATCH /api/tasks/:id/confirm-payment
 router.patch('/:id/confirm-payment', (req, res) => {
+  if (!canUseReceptionTaskActions(req.user)) {
+    return res.status(403).json({ error: 'Admin, reception, or senior only' });
+  }
+
   const { amount, note } = req.body;
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
@@ -722,6 +868,10 @@ router.patch('/:id/confirm-payment', (req, res) => {
 });
 
 router.patch('/:id/add-payment', (req, res) => {
+  if (!canUseReceptionTaskActions(req.user)) {
+    return res.status(403).json({ error: 'Admin, reception, or senior only' });
+  }
+
   const { amount, note } = req.body;
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
@@ -740,8 +890,8 @@ router.patch('/:id/add-payment', (req, res) => {
 });
 
 router.patch('/:id/payments/:paymentId', (req, res) => {
-  if (req.user.role !== 'admin' && req.user.role !== 'reception') {
-    return res.status(403).json({ error: 'Admin or reception only' });
+  if (!canUseReceptionTaskActions(req.user)) {
+    return res.status(403).json({ error: 'Admin, reception, or senior only' });
   }
 
   const amount = parseFloat(req.body?.amount);
@@ -777,8 +927,8 @@ router.patch('/:id/payments/:paymentId', (req, res) => {
 });
 
 router.delete('/:id/payments/:paymentId', (req, res) => {
-  if (req.user.role !== 'admin' && req.user.role !== 'reception') {
-    return res.status(403).json({ error: 'Admin or reception only' });
+  if (!canUseReceptionTaskActions(req.user)) {
+    return res.status(403).json({ error: 'Admin, reception, or senior only' });
   }
 
   const db = getDb();
@@ -808,6 +958,10 @@ router.delete('/:id/payments/:paymentId', (req, res) => {
 
 // PATCH /api/tasks/:id/assign
 router.patch('/:id/assign', (req, res) => {
+  if (!canUseReceptionTaskActions(req.user)) {
+    return res.status(403).json({ error: 'Admin, reception, or senior only' });
+  }
+
   const { user_id } = req.body;
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
@@ -929,12 +1083,17 @@ router.patch('/:id/submit', (req, res) => {
       now,
     );
 
+  db.prepare(`INSERT INTO task_work_records (task_id, user_id, work_type, document_count, done_at)
+    VALUES (?,?,?,?,?) ON CONFLICT(task_id,user_id,work_type) DO UPDATE SET document_count=excluded.document_count, done_at=excluded.done_at`)
+    .run(task.id, actingWorkerId, 'translation', task.document_count, now);
+
   req.io.emit('task_submitted', { taskId: task.id });
   res.json({ ok: true });
 });
 
 // PATCH /api/tasks/:id/claim — senior claims task from queue
 router.patch('/:id/claim', (req, res) => {
+  if (!canUseReceptionTaskActions(req.user)) return res.status(403).json({ error: 'Forbidden' });
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Not found' });
@@ -976,12 +1135,20 @@ router.patch('/:id/approve', (req, res) => {
       now,
     );
 
+  db.prepare(`INSERT INTO task_work_records (task_id, user_id, work_type, document_count, done_at)
+    VALUES (?,?,?,?,?) ON CONFLICT(task_id,user_id,work_type) DO UPDATE SET document_count=excluded.document_count, done_at=excluded.done_at`)
+    .run(task.id, req.user.id, 'review', task.document_count, now);
+
   req.io.emit('task_validated', { taskId: task.id });
   res.json({ ok: true });
 });
 
 // PATCH /api/tasks/:id/complete — admin/reception marks final completion after full payment
 router.patch('/:id/complete', async (req, res) => {
+  if (!canUseReceptionTaskActions(req.user)) {
+    return res.status(403).json({ error: 'Admin, reception, or senior only' });
+  }
+
   try {
     const db = getDb();
     ensureTaskSchemaUpToDate(db);
@@ -996,7 +1163,7 @@ router.patch('/:id/complete', async (req, res) => {
       ? db.prepare('SELECT * FROM delivery_companies WHERE id=?').get(deliveryCompanyId)
       : null;
 
-    if (!['client', 'delivery_company'].includes(recipientType)) {
+    if (!['client', 'delivery_company', 'email'].includes(recipientType)) {
       return res.status(400).json({ error: 'Recipient type is required' });
     }
     if (recipientType === 'client' && !recipientName) {
@@ -1036,8 +1203,10 @@ router.patch('/:id/complete', async (req, res) => {
         'validated',
         'completed',
         recipientType === 'client'
-          ? `Task completed and collected by ${recipientName}`
-          : `Task completed and handed to ${deliveryCompany.name}`,
+          ? 'Task completed and collected by ' + recipientName
+          : recipientType === 'delivery_company'
+            ? 'Task completed and handed to ' + deliveryCompany.name
+            : 'Task completed and sent by email',
         now,
       );
 
@@ -1160,8 +1329,9 @@ router.post('/:id/prepare-translation', async (req, res) => {
 
     const translationPairs = attachTranslationPairs(db, [task])[0]?.translation_pairs || [];
     const original = originalFiles[0];
-    const canCopyOriginal = originalFiles.length === 1 && translationPairs.length <= 1 && isWordFile(original.file_name);
-    const ext = canCopyOriginal ? path.extname(original.file_name).toLowerCase() : '.docx';
+    const originalExt = path.extname(original.file_name || '').toLowerCase();
+    const canCopyOriginal = originalFiles.length === 1 && translationPairs.length <= 1 && originalExt === '.docx';
+    const ext = '.docx';
     const translationFile = getClientTranslationFileDefaults(task, ext);
     const safeName = translationFile.fileName;
     const destPath = translationFile.absPath;
@@ -1174,20 +1344,25 @@ router.post('/:id/prepare-translation', async (req, res) => {
       if (!fs.existsSync(existingAbsPath)) {
         db.prepare('DELETE FROM task_files WHERE id=?').run(currentTranslatedFile.id);
         currentTranslatedFile = null;
+      } else if (path.extname(currentTranslatedFile.file_name || '').toLowerCase() === '.docx') {
+        return res.json(buildTranslationFilePayload({
+          absPath: existingAbsPath,
+          filePath: currentTranslatedFile.file_path,
+          fileName: currentTranslatedFile.file_name,
+          uploadedAt: currentTranslatedFile.uploaded_at || now,
+        }));
       } else {
-        if (currentTranslatedFile.file_path !== filePath) {
-          if (!fs.existsSync(destPath)) {
-            replaceFileIfExists(destPath);
-            fs.renameSync(existingAbsPath, destPath);
-          }
-          db.prepare('UPDATE task_files SET file_name=?, file_path=?, uploaded_at=? WHERE id=?')
-            .run(safeName, filePath, now, currentTranslatedFile.id);
+        if (!fs.existsSync(destPath)) {
+          const existingText = await extractFileText(existingAbsPath, currentTranslatedFile.file_name);
+          await writeWordFile(destPath, buildDocParagraphs(existingText));
         }
+        db.prepare('UPDATE task_files SET file_name=?, file_path=?, uploaded_at=? WHERE id=?')
+          .run(safeName, filePath, now, currentTranslatedFile.id);
         return res.json(buildTranslationFilePayload({
           absPath: destPath,
           filePath,
           fileName: safeName,
-          uploadedAt: currentTranslatedFile.uploaded_at || now,
+          uploadedAt: now,
         }));
       }
     }
@@ -1241,8 +1416,8 @@ router.post('/:id/prepare-translation', async (req, res) => {
 // Body: { reason: string }
 // If advance was already paid, automatically creates a refund record.
 router.patch('/:id/cancel', (req, res) => {
-  if (req.user.role !== 'admin' && req.user.role !== 'reception') {
-    return res.status(403).json({ error: 'Admin or reception only' });
+  if (!canUseReceptionTaskActions(req.user)) {
+    return res.status(403).json({ error: 'Admin, reception, or senior only' });
   }
   const { reason } = req.body;
   if (!reason || !reason.trim()) {
@@ -1312,6 +1487,8 @@ router.delete('/:id', (req, res) => {
       db.prepare('DELETE FROM feedback WHERE task_id=?').run(taskId);
       db.prepare('DELETE FROM refunds WHERE task_id=?').run(taskId);
       db.prepare('DELETE FROM payments WHERE task_id=?').run(taskId);
+      db.prepare('DELETE FROM task_undo WHERE task_id=?').run(taskId);
+      db.prepare('DELETE FROM task_work_records WHERE task_id=?').run(taskId);
       db.prepare('DELETE FROM task_history WHERE task_id=?').run(taskId);
       db.prepare('DELETE FROM task_translation_pairs WHERE task_id=?').run(taskId);
       db.prepare('DELETE FROM task_files WHERE task_id=?').run(taskId);

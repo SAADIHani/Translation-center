@@ -375,10 +375,10 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
         await startWatching({
           watchKey: translationWatchKey,
           absPath: localCopy.absPath,
-          fileName: localCopy.fileName || prepared.fileName || `${task.client_name || 'translation'}.docx`,
+          fileName: localCopy.fileName || prepared.fileName || `${task.client_name || 'translation'}.doc`,
           onSync: async () => syncLocalTranslationCopy(
             localCopy.absPath,
-            localCopy.fileName || prepared.fileName || `${task.client_name || 'translation'}.docx`,
+            localCopy.fileName || prepared.fileName || `${task.client_name || 'translation'}.doc`,
             { refreshTask: true },
           ),
           onWatching: () => setTranslationStatus('watching'),
@@ -522,7 +522,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     || translationStatus === 'opening'
     || (!hasOriginalFiles && !translatedFile);
 
-  const suggestedTranslationFileName = `${task.client_name || 'translation'}.docx`;
+  const suggestedTranslationFileName = `${task.client_name || 'translation'}.doc`;
   const lastSyncTime = formatSyncTime(translationLastSaved);
   const translationSyncCopy = translationStatus === 'watching'
     ? `${t('editor.syncActive', 'Live sync is active')}${lastSyncTime ? ` - ${t('editor.syncLastAt', { time: lastSyncTime, defaultValue: `Last sync at ${lastSyncTime}` })}` : ''}`

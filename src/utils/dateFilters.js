@@ -1,10 +1,11 @@
-export const DATE_PRESETS = ['today', 'yesterday', 'week', 'month', 'year', 'custom'];
+export const DATE_PRESETS = ['all', 'today', 'yesterday', 'week', 'month', 'year', 'custom'];
 
 export function formatDateInput(date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 }
 
 export function getPresetRange(preset) {
+  if (preset === 'all') return { from: '', to: '' };
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 

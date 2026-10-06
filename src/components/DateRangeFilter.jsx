@@ -1,6 +1,6 @@
 import React from 'react';
 
-const PRESETS = ['today', 'yesterday', 'week', 'month', 'year', 'custom'];
+const PRESETS = ['all', 'today', 'yesterday', 'week', 'month', 'year', 'custom'];
 
 export default function DateRangeFilter({ t, preset, from, to, onPresetChange, onFromChange, onToChange }) {
   return (

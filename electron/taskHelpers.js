@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { normalizePhoneNumber, isValidPhoneNumber } = require('../shared/phone');
 const mammoth = require('mammoth');
 const { Document, HeadingLevel, Packer, Paragraph, TextRun } = require('docx');
 const { STORAGE_DIR, DATA_DIR } = require('./paths');
@@ -130,10 +131,6 @@ function normalizeLanguage(value) {
   return normalized || null;
 }
 
-function normalizePhoneNumber(value) {
-  return String(value || '').replace(/\s+/g, '');
-}
-
 function isValidAlgerianPhoneNumber(value) {
   const phone = normalizePhoneNumber(value);
   return /^(0)(5|6|7)\d{8}$/.test(phone);
@@ -190,15 +187,14 @@ function parseTranslationPairs(rawValue) {
   return pairs;
 }
 
-function validateClientPayload({ full_name, phone, email }) {
+function validateClientPayload({ full_name, phone, phone2, email }) {
   if (!String(full_name || '').trim()) {
     throw new Error('Client full name is required');
   }
-  if (!String(phone || '').trim()) {
-    throw new Error('Client phone number is required');
-  }
-  if (!isValidAlgerianPhoneNumber(phone)) {
-    throw new Error('Invalid Algerian phone number');
+  for (const number of [phone, phone2]) {
+    if (String(number || '').trim() && !isValidPhoneNumber(number)) {
+      throw new Error('Use an Algerian mobile number or an international number with country code');
+    }
   }
   if (String(email || '').trim() && !isValidEmail(email)) {
     throw new Error('Invalid client email');
@@ -207,14 +203,15 @@ function validateClientPayload({ full_name, phone, email }) {
 
 function upsertClient(db, payload) {
   const fullName = capitalizeFirstText(String(payload.full_name || '').trim());
-  const phone = normalizePhoneNumber(payload.phone);
+  const phone = normalizePhoneNumber(payload.phone) || null;
+  const phone2 = normalizePhoneNumber(payload.phone2) || null;
   const email = String(payload.email || '').trim().toLowerCase() || null;
   const hasEmailValue = Boolean(email);
   const hasBlacklistFlag = Object.prototype.hasOwnProperty.call(payload || {}, 'is_blacklisted');
   const hasBlacklistNote = Object.prototype.hasOwnProperty.call(payload || {}, 'blacklist_note');
   const requestedBlacklistFlag = hasBlacklistFlag ? normalizeBooleanFlag(payload.is_blacklisted) : null;
   const requestedBlacklistNote = capitalizeFirstText(String(payload.blacklist_note || '').trim()) || null;
-  validateClientPayload({ full_name: fullName, phone, email });
+  validateClientPayload({ full_name: fullName, phone, phone2, email });
 
   const now = new Date().toISOString();
   let client = null;
@@ -243,18 +240,18 @@ function upsertClient(db, payload) {
       : null;
     db.prepare(`
       UPDATE clients
-      SET full_name=?, phone=?, email=?, is_blacklisted=?, blacklist_note=?, updated_at=?
+      SET full_name=?, phone=?, phone2=?, email=?, is_blacklisted=?, blacklist_note=?, updated_at=?
       WHERE id=?
-    `).run(fullName, phone, nextEmail, nextIsBlacklisted, nextBlacklistNote, now, client.id);
+    `).run(fullName, phone, Object.hasOwn(payload, 'phone2') ? phone2 : client.phone2 || null, nextEmail, nextIsBlacklisted, nextBlacklistNote, now, client.id);
     return db.prepare('SELECT * FROM clients WHERE id=?').get(client.id);
   }
 
   const nextIsBlacklisted = hasBlacklistFlag && requestedBlacklistFlag ? 1 : 0;
   const nextBlacklistNote = nextIsBlacklisted ? requestedBlacklistNote : null;
   const result = db.prepare(`
-    INSERT INTO clients (full_name, phone, email, is_blacklisted, blacklist_note, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(fullName, phone, email, nextIsBlacklisted, nextBlacklistNote, now, now);
+    INSERT INTO clients (full_name, phone, phone2, email, is_blacklisted, blacklist_note, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(fullName, phone, phone2, email, nextIsBlacklisted, nextBlacklistNote, now, now);
   return db.prepare('SELECT * FROM clients WHERE id=?').get(result.lastInsertRowid);
 }
 
@@ -317,13 +314,22 @@ async function extractFileText(absPath, fileName) {
     return fs.readFileSync(absPath, 'utf8');
   }
 
-  if (ext === '.html' || ext === '.htm') {
-    return fs.readFileSync(absPath, 'utf8')
-      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+  if (ext === '.html' || ext === '.htm' || ext === '.doc') {
+    const text = fs.readFileSync(absPath, 'utf8');
+    if (ext !== '.doc' || /<html|<body|<p[\s>]/i.test(text)) {
+      return text
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
   }
 
   return `[Attachment preserved in task files: ${fileName}]`;
@@ -346,8 +352,57 @@ function buildDocParagraphs(text) {
   return chunks.map((chunk) => new Paragraph({ text: chunk }));
 }
 
+function escapeHtmlText(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function collectDocxText(node, parts = []) {
+  if (!node || typeof node !== 'object') return parts;
+  if (node.rootKey === 'w:t' && Array.isArray(node.root)) {
+    node.root.forEach((child) => {
+      if (typeof child === 'string') parts.push(child);
+    });
+    return parts;
+  }
+  if (Array.isArray(node.root)) {
+    node.root.forEach((child) => collectDocxText(child, parts));
+  }
+  return parts;
+}
+
+function writeLegacyWordFile(absPath, children = []) {
+  const paragraphNodes = Array.isArray(children) && children.length > 0 ? children : [new Paragraph('')];
+  const body = paragraphNodes.map((paragraph) => {
+    const paragraphText = collectDocxText(paragraph).join('');
+    return '<p>' + (paragraphText ? escapeHtmlText(paragraphText) : '&nbsp;') + '</p>';
+  }).join('\n');
+  const html = [
+    '<!DOCTYPE html>',
+    '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word">',
+    '<head>',
+    '<meta charset="utf-8">',
+    '<meta name="ProgId" content="Word.Document">',
+    '<meta name="Generator" content="Tradexa">',
+    '<style>body{font-family:Arial,sans-serif;font-size:12pt;line-height:1.45} p{margin:0 0 10pt}</style>',
+    '</head>',
+    '<body>' + body + '</body>',
+    '</html>',
+  ].join('\n');
+  fs.writeFileSync(absPath, html, 'utf8');
+}
+
 async function writeWordFile(absPath, children = [new Paragraph('')]) {
   fs.mkdirSync(path.dirname(absPath), { recursive: true });
+  if (path.extname(absPath).toLowerCase() === '.doc') {
+    writeLegacyWordFile(absPath, children);
+    return;
+  }
+
   const doc = new Document({
     sections: [{
       children: Array.isArray(children) && children.length > 0 ? children : [new Paragraph('')],
@@ -365,7 +420,7 @@ function computeFileHash(absPath) {
 
 function getClientMasterDocumentDefaults(client) {
   const workspace = getClientWorkspaceDefaults(client);
-  const fileName = `${sanitizeFileName(client.full_name, 'client-history')} - history.docx`;
+  const fileName = `${sanitizeFileName(client.full_name, 'client-history')} - history.doc`;
   const filePath = joinRelativeStoragePath(workspace.storagePath, fileName);
   const absPath = getDataAbsolutePath(filePath);
   return { clientDir: workspace.clientDir, fileName, filePath, absPath };
@@ -506,6 +561,8 @@ module.exports = {
   upsertClient,
   attachTranslationPairs,
   replaceTaskTranslationPairs,
+  extractFileText,
+  buildDocParagraphs,
   writeWordFile,
   computeFileHash,
   capitalizeFirstText,

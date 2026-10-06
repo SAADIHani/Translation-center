@@ -77,6 +77,7 @@ export default function AppLayout() {
         </nav>
 
         <div className="sidebar-bottom">
+          <ExpenseQuickAction />
           <div className="sidebar-user">
             <div className="sidebar-user-avatar">{initials}</div>
             <div className="sidebar-user-info">
@@ -95,7 +96,6 @@ export default function AppLayout() {
 
       <div className="main-content">
         <Outlet />
-        <ExpenseQuickAction />
       </div>
     </div>
   );

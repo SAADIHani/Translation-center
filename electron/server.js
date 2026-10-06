@@ -34,20 +34,17 @@ const BIND_ADDR = process.env.TRANSLATION_CENTER_BIND || (SERVICE_MODE ? '0.0.0.
 let ioInstance;
 const isDev = process.env.ELECTRON_RENDERER_MODE === 'dev';
 
-// In dev we allow Vite (5173) + the Electron loader; in prod only the Electron loader.
-const ALLOWED_ORIGINS = isDev
-  ? ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://127.0.0.1:3001', 'http://localhost:3001']
-  : ['http://127.0.0.1:3001', 'http://localhost:3001'];
-
-// Accept any loopback origin regardless of port. Safe because the HTTP server
-// is bound to 127.0.0.1 in non-service mode — only this machine can reach it.
-// In service mode we ALSO accept private LAN origins so client PCs can connect.
-const PRIVATE_RANGES = [
-  /^10\./,
-  /^192\.168\./,
-  /^172\.(1[6-9]|2\d|3[01])\./,
-  /^169\.254\./, // link-local
-];
+// Browser-origin filtering is intentionally permissive. API/session security is
+// enforced by the install secret and bearer-token middleware instead. This also
+// covers packaged file:// clients (`Origin: null`) and LAN/private-network
+// preflights without depending on the client's hostname or subnet.
+const CORS_OPTIONS = {
+  origin: '*',
+  credentials: false,
+  methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Authorization', 'Content-Type', 'X-Install-Secret'],
+  maxAge: 86400,
+};
 
 function logServer(scope, payload = {}, level = 'info') {
   const logger =
@@ -57,20 +54,6 @@ function logServer(scope, payload = {}, level = 'info') {
         ? console.warn
         : console.info;
   logger(`[server:${scope}]`, payload);
-}
-
-function isLoopbackOrigin(origin) {
-  if (!origin) return true;
-  try {
-    const u = new URL(origin);
-    if (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]') return true;
-    if (SERVICE_MODE && PRIVATE_RANGES.some((rx) => rx.test(u.hostname))) return true;
-    // Hostnames without dots (NetBIOS / mDNS) are typically intranet — allow in service mode.
-    if (SERVICE_MODE && !u.hostname.includes('.')) return true;
-    return false;
-  } catch {
-    return false;
-  }
 }
 
 async function startServer() {
@@ -89,10 +72,7 @@ async function startServer() {
   const server = http.createServer(app);
 
   ioInstance = new Server(server, {
-    cors: {
-      origin: (origin, cb) => cb(null, isLoopbackOrigin(origin)),
-      credentials: false,
-    },
+    cors: CORS_OPTIONS,
   });
 
   // Authenticate every socket connection against the sessions table.
@@ -154,29 +134,19 @@ async function startServer() {
         },
       },
       crossOriginEmbedderPolicy: false,
-      crossOriginResourcePolicy: { policy: 'same-origin' },
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
     })
   );
 
-  app.use(
-    cors({
-      origin: (origin, cb) => {
-        if (isLoopbackOrigin(origin)) return cb(null, true);
-        return cb(null, false);
-      },
-      credentials: false,
-    })
-  );
-
-  // Origin guard for state-changing requests (defense-in-depth vs CSRF if cookies are ever introduced).
-  // Server is bound to loopback, so any non-loopback origin is illegitimate.
+  // Chromium may preflight requests from a local file:// app to a LAN address
+  // using Private Network Access in addition to ordinary CORS.
   app.use((req, res, next) => {
-    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
-    if (!isLoopbackOrigin(req.headers.origin)) {
-      return res.status(403).json({ error: 'Forbidden origin' });
+    if (String(req.headers['access-control-request-private-network'] || '').toLowerCase() === 'true') {
+      res.setHeader('Access-Control-Allow-Private-Network', 'true');
     }
     next();
   });
+  app.use(cors(CORS_OPTIONS));
 
   app.use(express.json({ limit: '2mb' }));
 

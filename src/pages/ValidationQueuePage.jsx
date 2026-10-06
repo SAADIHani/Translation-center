@@ -1,6 +1,8 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { matchesTaskSearch, sortTasks } from '../utils/taskSearch';
+import TaskSortSelect from '../components/TaskSortSelect';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -10,6 +12,7 @@ import PaginationControls from '../components/PaginationControls';
 import { getPresetRange, isWithinDateRange, paginate } from '../utils/dateFilters';
 import { summarizeTranslationPairs } from '../utils/translationPairs';
 import { capitalizeFirst } from '../utils/textFormat';
+import { formatDeadlineForDisplay } from '../utils/deadlines';
 
 export default function ValidationQueuePage() {
   const { t } = useTranslation();
@@ -18,6 +21,8 @@ export default function ValidationQueuePage() {
   const navigate = useNavigate();
 
   const [tasks, setTasks] = useState([]);
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState('date_desc');
   const [loading, setLoading] = useState(true);
   const [claiming, setClaiming] = useState(null);
   const [datePreset, setDatePreset] = useState('today');
@@ -57,9 +62,9 @@ export default function ValidationQueuePage() {
     }
   }
 
-  const isOverdue = (task) => new Date(task.deadline) < new Date();
+  const isOverdue = (task) => task.deadline && new Date(task.deadline) < new Date();
 
-  const filteredTasks = tasks.filter(task => isWithinDateRange(task.created_at, from, to));
+  const filteredTasks = sortTasks(tasks.filter(task => isWithinDateRange(task.created_at, from, to) && matchesTaskSearch(task, search)), sort);
   const myTasks = filteredTasks.filter(t => t.validated_by === user.id);
   const availableTasks = filteredTasks.filter(t => !t.validated_by);
   const pagedMyTasks = paginate(myTasks, myPage, 8);
@@ -88,7 +93,10 @@ export default function ValidationQueuePage() {
       </div>
 
       <div className="page-body">
-        <div style={{ marginBottom: 16 }}>
+        <div style={{ marginBottom: 16, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input className="input" style={{ width: 260 }} aria-label={t('tasks.searchPlaceholder')} placeholder={t('tasks.searchPlaceholder')}
+            value={search} onChange={e => { setSearch(e.target.value); setMyPage(1); setAvailablePage(1); }} />
+          <TaskSortSelect value={sort} onChange={value => { setSort(value); setMyPage(1); setAvailablePage(1); }} />
           <DateRangeFilter
             t={t}
             preset={datePreset}
@@ -179,7 +187,7 @@ function TaskQueueCard({ task, isOverdue, isMine, claiming, onClaim, onOpen, t }
           </div>
           <div style={{ display: 'flex', gap: 16, fontSize: 12, color: 'var(--text-3)' }}>
             <span>{summarizeTranslationPairs(task)}</span>
-            <span>🕐 {new Date(task.deadline).toLocaleDateString()}</span>
+            <span>🕐 {formatDeadlineForDisplay(task.deadline)}</span>
             {task.assigned_to_name && <span>👤 {capitalizeFirst(task.assigned_to_name)}</span>}
           </div>
         </div>

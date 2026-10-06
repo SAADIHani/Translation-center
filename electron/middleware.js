@@ -16,12 +16,11 @@ function getBearerToken(req) {
 
 function canAccessTask(user, task) {
   if (!user || !task) return false;
-  if (user.role === 'admin' || user.role === 'reception') return true;
-  if (user.role === 'translator') return Number(task.assigned_to) === Number(user.id);
-  if (user.role === 'senior') {
-    return Number(task.assigned_to) === Number(user.id)
-      || Number(task.validated_by) === Number(user.id)
-      || task.status === 'in_review';
+  if (['admin', 'reception', 'senior'].includes(user.role)) return true;
+  if (user.role === 'translator') {
+    return Number(task.assigned_to) === Number(user.id) || Boolean(getDb().prepare(
+      "SELECT 1 FROM task_work_records WHERE task_id=? AND user_id=? AND work_type='translation'"
+    ).get(task.id, user.id));
   }
   return false;
 }
@@ -53,8 +52,8 @@ function requireAuth(req, res, next) {
 }
 
 function requireAdmin(req, res, next) {
-  if (req.user?.role !== 'admin' && req.user?.role !== 'reception') {
-    return res.status(403).json({ error: 'Admin only' });
+  if (!['admin', 'reception', 'senior'].includes(req.user?.role)) {
+    return res.status(403).json({ error: 'Admin, reception, or senior only' });
   }
   next();
 }

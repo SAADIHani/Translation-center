@@ -15,7 +15,10 @@ const APP_DISPLAY_NAME = 'Tradexa';
 const APP_URL = 'http://127.0.0.1:3001';
 const APP_EXECUTABLE_NAME = 'Tradexa';
 const APP_ICON_PATH = path.join(__dirname, 'assets', 'my-translator-icon.png');
-const WINDOWS_SERVICE_NAME = 'TranslationCenterService';
+// node-windows derives this service ID from the display name
+// "TranslationCenterService". Windows service-control commands require the ID,
+// not the display name shown in services.msc.
+const WINDOWS_SERVICE_NAME = 'translationcenterservice.exe';
 const EDITOR_FRIENDLY_EXTENSIONS = new Set(['.doc', '.docx', '.odt', '.rtf']);
 
 process.env.ELECTRON_RENDERER_MODE = isDev ? 'dev' : 'prod';
@@ -226,15 +229,30 @@ function isWindowsServiceHealthyState(state) {
 }
 
 function sanitizeLocalFileName(fileName) {
-  return path.basename(String(fileName || 'document.docx')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+  return path.basename(String(fileName || 'document.doc')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
 }
 
-function getClientFilesDir() {
+function getLegacyClientFilesDir() {
   const baseDir = app.isReady() ? app.getPath('userData') : path.join(require('os').tmpdir(), 'translation-center-app');
   return path.join(baseDir, 'client-files');
 }
 
+function getClientFilesDir() {
+  // Resolve lazily so Electron has finalized its app identity and install mode first.
+  return require('./paths').STORAGE_DIR;
+}
+
 function sanitizeLocalWorkspaceName(workspaceName) {
+  return String(workspaceName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80) || 'item';
+}
+
+function sanitizeLegacyLocalWorkspaceName(workspaceName) {
   return String(workspaceName || '')
     .trim()
     .toLowerCase()
@@ -251,26 +269,39 @@ function getClientWorkspaceDir(workspaceName, taskId) {
   return path.join(getClientFilesDir(), `task-${safeTaskId}`);
 }
 
-function hydrateLegacyClientFile(folderPath, safeName) {
-  const rootDir = getClientFilesDir();
-  if (!fs.existsSync(rootDir)) return null;
+function hydrateLegacyClientFile(folderPath, safeName, { workspaceName, taskId } = {}) {
+  const targetPath = path.join(folderPath, safeName);
+  const safeTaskId = String(taskId || 'task').replace(/[^a-z0-9_-]/gi, '_');
+  const roots = [...new Set([getLegacyClientFilesDir(), getClientFilesDir()])];
+  const candidatePaths = [];
 
-  const candidate = fs.readdirSync(rootDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith('task-'))
-    .map((entry) => {
-      const absPath = path.join(rootDir, entry.name, safeName);
-      if (!fs.existsSync(absPath)) return null;
-      const stats = fs.statSync(absPath);
-      return { absPath, mtimeMs: stats.mtimeMs };
-    })
-    .filter(Boolean)
-    .sort((a, b) => b.mtimeMs - a.mtimeMs)[0];
+  roots.forEach((rootDir) => {
+    if (!fs.existsSync(rootDir)) return;
+
+    if (workspaceName) {
+      candidatePaths.push(path.join(rootDir, sanitizeLocalWorkspaceName(workspaceName), safeName));
+      candidatePaths.push(path.join(rootDir, sanitizeLegacyLocalWorkspaceName(workspaceName), safeName));
+    }
+    candidatePaths.push(path.join(rootDir, `task-${safeTaskId}`, safeName));
+
+    fs.readdirSync(rootDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith('task-'))
+      .forEach((entry) => candidatePaths.push(path.join(rootDir, entry.name, safeName)));
+  });
+
+  const candidate = [...new Set(candidatePaths)]
+    .filter((absPath) => path.resolve(absPath) !== path.resolve(targetPath) && fs.existsSync(absPath))
+    .map((absPath) => ({ absPath, mtimeMs: fs.statSync(absPath).mtimeMs }))
+    .sort((left, right) => right.mtimeMs - left.mtimeMs)[0];
 
   if (!candidate?.absPath) return null;
 
   fs.mkdirSync(folderPath, { recursive: true });
-  const targetPath = path.join(folderPath, safeName);
   fs.copyFileSync(candidate.absPath, targetPath);
+  const legacyMetaPath = getClientFileMetaPath(candidate.absPath);
+  if (fs.existsSync(legacyMetaPath)) {
+    fs.copyFileSync(legacyMetaPath, getClientFileMetaPath(targetPath));
+  }
   return targetPath;
 }
 
@@ -1116,6 +1147,25 @@ async function ensureBothModeBackendReady() {
   const initialServiceState = readWindowsServiceState();
 
   if (!isWindowsServiceHealthyState(initialServiceState)) {
+    // Give the installed Windows service first ownership of port 3001. Starting
+    // the embedded fallback before this attempt creates a permanent collision:
+    // the fallback grabs the port and the service can no longer start.
+    tryStartWindowsService();
+    await sleep(1500);
+
+    const startedServiceState = readWindowsServiceState();
+    if (isWindowsServiceHealthyState(startedServiceState)) {
+      try {
+        await waitForServer(APP_URL, 6000);
+        return;
+      } catch (error) {
+        logMain('backend:service-started-but-unreachable', {
+          serviceState: startedServiceState,
+          error: error?.message || String(error || ''),
+        }, 'warn');
+      }
+    }
+
     const startedEmbedded = await startEmbeddedServiceIfPortIsFree(
       null,
       'Starting Local Server',
@@ -1382,7 +1432,7 @@ app.on('will-quit', (event) => {
 ipcMain.handle('dialog:openFile', async (_event, filters) => {
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openFile'],
-    filters: filters || [{ name: 'Documents', extensions: ['pdf', 'docx', 'doc'] }],
+    filters: filters || [{ name: 'Documents', extensions: ['pdf', 'docx', 'doc', 'rtf', 'txt', 'odt', 'jpg', 'jpeg', 'png', 'tif', 'tiff', 'bmp', 'webp'] }],
   });
   return result;
 });
@@ -1451,7 +1501,7 @@ ipcMain.handle('client-file:get', async (_event, { taskId, workspaceName, fileNa
     const safeName = sanitizeLocalFileName(fileName);
     const absPath = path.join(folderPath, safeName);
     if (!fs.existsSync(absPath) && workspaceName) {
-      const restoredPath = hydrateLegacyClientFile(folderPath, safeName);
+      const restoredPath = hydrateLegacyClientFile(folderPath, safeName, { workspaceName, taskId });
       if (restoredPath && fs.existsSync(restoredPath)) {
         return buildClientFileState(restoredPath, folderPath, safeName);
       }

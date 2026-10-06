@@ -5,6 +5,27 @@ const { requireAuth } = require('../middleware');
 const { attachTranslationPairs } = require('../taskHelpers');
 
 router.use(requireAuth);
+router.use((req, res, next) => {
+  if (!['admin', 'senior'].includes(req.user.role)) return res.status(403).json({ error: 'Forbidden' });
+  next();
+});
+
+function productivity(db, workType, from, to) {
+  return db.prepare(`
+    SELECT u.id, u.name, u.role, COUNT(w.id) as total,
+      COALESCE(SUM(COALESCE(w.document_count, t.document_count)), 0) as documents,
+      COUNT(CASE WHEN w.id IS NOT NULL AND COALESCE(w.document_count,t.document_count) IS NULL THEN 1 END) as uncounted_tasks,
+      COUNT(CASE WHEN t.status IN ('validated','completed') THEN 1 END) as validated,
+      COUNT(CASE WHEN t.status='returned' THEN 1 END) as returned,
+      AVG((julianday(w.done_at)-julianday(t.created_at))*24) as avg_hours
+    FROM users u
+    LEFT JOIN task_work_records w ON w.user_id=u.id AND w.work_type=? AND date(w.done_at, 'localtime') BETWEEN ? AND ?
+    LEFT JOIN tasks t ON t.id=w.task_id
+    WHERE u.role IN ('translator','senior','admin')
+    GROUP BY u.id ORDER BY documents DESC, u.name COLLATE NOCASE
+  `).all(workType, from || '2000-01-01', to || '2099-12-31');
+}
+
 
 // GET /api/reports/overview
 router.get('/overview', (req, res) => {
@@ -26,7 +47,10 @@ router.get('/overview', (req, res) => {
     FROM tasks WHERE status='validated' AND created_at BETWEEN ? AND ?
   `).get(fromStart, toEnd).avg_hours;
 
-  res.json({ counts, totalPayments, totalTasks, overdueTasks, avgTurnaround });
+  const fees = db.prepare(`SELECT COALESCE(SUM(total_price - COALESCE(delivery_fee,0)),0) as translation_fees,
+    COALESCE(SUM(delivery_fee),0) as delivery_fees FROM tasks
+    WHERE created_at BETWEEN ? AND ? AND status <> 'cancelled'`).get(fromStart, toEnd);
+  res.json({ counts, totalPayments, totalTasks, overdueTasks, avgTurnaround, ...fees });
 });
 
 // GET /api/reports/by-period?from=&to=
@@ -62,51 +86,11 @@ router.get('/by-language', (req, res) => {
 
 // GET /api/reports/translator-productivity
 router.get('/translator-productivity', (req, res) => {
-  const db = getDb();
-  const { from, to } = req.query;
-  const fromStart = from || '2000-01-01';
-  const toEnd = to ? to + 'T23:59:59' : '2099-12-31T23:59:59';
-  const data = db.prepare(`
-    SELECT u.name, u.id,
-      COUNT(CASE WHEN t.status='validated' THEN 1 END) as validated,
-      COUNT(CASE WHEN t.status='returned' THEN 1 END) as returned,
-      COUNT(*) as total,
-      AVG(CASE WHEN t.status='validated'
-        THEN CAST((julianday(t.updated_at) - julianday(t.created_at)) * 24 AS REAL)
-        END) as avg_hours
-    FROM users u
-    LEFT JOIN tasks t ON t.assigned_to = u.id
-    WHERE u.role='translator'
-    GROUP BY u.id
-  `).all();
-  const filtered = data.map(row => {
-    const counts = db.prepare(`
-      SELECT
-        COUNT(CASE WHEN status='validated' THEN 1 END) as validated,
-        COUNT(CASE WHEN status='returned' THEN 1 END) as returned,
-        COUNT(*) as total,
-        AVG(CASE WHEN status='validated' THEN CAST((julianday(updated_at) - julianday(created_at)) * 24 AS REAL) END) as avg_hours
-      FROM tasks WHERE assigned_to=? AND created_at BETWEEN ? AND ?
-    `).get(row.id, fromStart, toEnd);
-    return { ...row, ...counts };
-  });
-  res.json(filtered);
+  res.json(productivity(getDb(), 'translation', req.query.from, req.query.to));
 });
 
-// GET /api/reports/senior-productivity
 router.get('/senior-productivity', (req, res) => {
-  const db = getDb();
-  const { from, to } = req.query;
-  const fromStart = from || '2000-01-01';
-  const toEnd = to ? to + 'T23:59:59' : '2099-12-31T23:59:59';
-  const data = db.prepare(`
-    SELECT u.name, u.id, COUNT(t.id) as validated
-    FROM users u
-    LEFT JOIN tasks t ON t.validated_by = u.id AND t.status='validated' AND t.created_at BETWEEN ? AND ?
-    WHERE u.role='senior'
-    GROUP BY u.id
-  `).all(fromStart, toEnd);
-  res.json(data);
+  res.json(productivity(getDb(), 'review', req.query.from, req.query.to).filter(row => row.role !== 'translator'));
 });
 
 // GET /api/reports/export?format=pdf|excel&from=&to=
@@ -116,7 +100,8 @@ router.get('/export', async (req, res) => {
 
   const tasks = attachTranslationPairs(db, db.prepare(`
     SELECT t.id, t.client_name, t.source_language, t.target_language,
-           t.status, t.advance_amount, t.advance_confirmed,
+           t.status, t.advance_amount, t.advance_confirmed, t.document_count, t.delivery_fee,
+           t.total_price - COALESCE(t.delivery_fee,0) as translation_fee, t.total_price,
            t.deadline, t.created_at,
            u1.name as assigned_to_name,
            u2.name as validated_by_name,
@@ -165,6 +150,10 @@ router.get('/export', async (req, res) => {
         { header: 'Client', key: 'client_name', width: 20 },
         { header: 'Language Pairs', key: 'language_pairs_summary', width: 28 },
         { header: 'Status', key: 'status', width: 14 },
+        { header: 'Documents', key: 'document_count', width: 14 },
+        { header: 'Translation Fee (DA)', key: 'translation_fee', width: 22 },
+        { header: 'Delivery Fee (DA)', key: 'delivery_fee', width: 20 },
+        { header: 'Total Due (DA)', key: 'total_price', width: 20 },
         { header: 'Total Paid (DA)', key: 'credited_paid', width: 16 },
         { header: 'Assigned To', key: 'assigned_to_name', width: 18 },
         { header: 'Validated By', key: 'validated_by_name', width: 18 },
@@ -173,6 +162,18 @@ router.get('/export', async (req, res) => {
       ];
       sheet.getRow(1).font = { bold: true };
       tasks.forEach(t => sheet.addRow(t));
+      for (const [title, type] of [['Translation Work', 'translation'], ['Review Work', 'review']]) {
+        const workers = wb.addWorksheet(title);
+        workers.columns = [
+          { header: 'Name', key: 'name', width: 24 },
+          { header: 'Role', key: 'role', width: 16 },
+          { header: 'Tasks Done', key: 'total', width: 16 },
+          { header: 'Documents Done', key: 'documents', width: 18 },
+          { header: 'Tasks Missing Document Count', key: 'uncounted_tasks', width: 32 },
+        ];
+        workers.getRow(1).font = { bold: true };
+        productivity(db, type, from, to).forEach(row => workers.addRow(row));
+      }
 
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.setHeader('Content-Disposition', `attachment; filename="report_${from}_${to}.xlsx"`);
@@ -204,13 +205,15 @@ router.get('/export', async (req, res) => {
       doc.text(`Total Tasks: ${overview.total}`);
       doc.text(`Validated: ${overview.validated}`);
       doc.text(`Total Payments: ${overview.totalPayments.toLocaleString()} DA`);
+      doc.text(`Translation fees: ${tasks.reduce((sum, task) => sum + Number(task.translation_fee || 0), 0).toLocaleString()} DA`);
+      doc.text(`Delivery fees: ${tasks.reduce((sum, task) => sum + Number(task.delivery_fee || 0), 0).toLocaleString()} DA`);
       doc.moveDown(1);
 
       // Table header
       doc.fontSize(12).font('Helvetica-Bold').text('Tasks');
       doc.moveDown(0.5);
 
-      const cols = [40, 130, 140, 80, 90, 100, 100, 100, 100];
+      const cols = [30, 105, 115, 65, 65, 85, 85, 65, 65];
       const headers = ['#', 'Client', 'Languages', 'Status', 'Total Paid', 'Assigned', 'Validated By', 'Pickup Date', 'Created'];
       let x = doc.page.margins.left;
       const headerY = doc.y;
@@ -225,7 +228,7 @@ router.get('/export', async (req, res) => {
       doc.moveDown(0.3);
 
       doc.fontSize(8).font('Helvetica');
-      tasks.slice(0, 80).forEach(task => {
+      tasks.forEach(task => {
         if (doc.y > doc.page.height - 80) { doc.addPage(); }
         x = doc.page.margins.left;
         const rowY = doc.y;
@@ -247,6 +250,17 @@ router.get('/export', async (req, res) => {
         doc.moveDown(0.8);
       });
 
+      for (const [title, type] of [['Translation productivity', 'translation'], ['Review productivity', 'review']]) {
+        doc.addPage();
+        doc.fontSize(15).font('Helvetica-Bold').text(title);
+        doc.moveDown();
+        doc.fontSize(10).font('Helvetica');
+        for (const row of productivity(db, type, from, to)) {
+          if (doc.y > doc.page.height - 80) doc.addPage();
+          doc.text(`${row.name}: ${row.total} tasks / ${row.documents} documents${row.uncounted_tasks ? ` (${row.uncounted_tasks} tasks missing a count)` : ''}`);
+          doc.moveDown(0.4);
+        }
+      }
       doc.end();
     } catch (err) {
       console.error('PDF export error:', err);
