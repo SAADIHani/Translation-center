@@ -425,7 +425,8 @@
     "blacklistWarning": "This client is on the blacklist.",
     "blacklistMatchWarning": "This entry matches a saved blocked client profile.",
     "blacklistReasonInline": "Reason: {{reason}}",
-    "phone2": "Phone Number 2"
+    "phone2": "Phone Number 2",
+    "nameMatchHint": "A saved client matches this name. Select one to use their profile, or keep typing to create a new client."
   },
   "expenses": {
     "addButton": "Add Expense",

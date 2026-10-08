@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import InvoiceAttachments, { expenseFormData } from '../components/InvoiceAttachments';
+import usePageFilters from '../hooks/usePageFilters';
 import { api } from '../api';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
@@ -173,7 +174,11 @@ export default function CaissePage() {
   useEffect(() => { addToastRef.current = addToast; }, [addToast]);
   const navigate = useNavigate();
 
-  const [tab, setTab] = useState('caisse');
+  const [search, setSearch] = useState('');
+  const [expenseCategoryFilter, setExpenseCategoryFilter] = useState('all');
+  const { tab, setTab, datePreset, setDatePreset, from, setFrom, to, setTo, page, setPage } = usePageFilters('caisse', {
+    tab: 'caisse', datePreset: 'today', from: '', to: '', page: 1,
+  });
   const [summary, setSummary] = useState(null);
   const [payments, setPayments] = useState([]);
   const [expenses, setExpenses] = useState([]);
@@ -181,14 +186,7 @@ export default function CaissePage() {
   const [loading, setLoading] = useState(true);
   const [showAddExpense, setShowAddExpense] = useState(false);
   const [expenseModal, setExpenseModal] = useState({ open: false, expense: null, readOnly: false });
-  const [search, setSearch] = useState('');
-  const [expenseCategoryFilter, setExpenseCategoryFilter] = useState('all');
   const [deletingId, setDeletingId] = useState(null);
-  const [datePreset, setDatePreset] = useState('today');
-  const initialRange = getPresetRange('today');
-  const [from, setFrom] = useState(initialRange.from);
-  const [to, setTo] = useState(initialRange.to);
-  const [page, setPage] = useState(1);
   const canAddExpense = ['admin', 'reception', 'senior'].includes(user?.role);
   const canEditExpense = user?.role === 'admin';
 

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { api, apiFetch } from '../api';
 import { useSocket } from '../context/SocketContext';
 import StatusBadge from '../components/StatusBadge';
+import ClientNameInput from '../components/ClientNameInput';
 import { summarizeTranslationPairs } from '../utils/translationPairs';
 import { formatDeadlineForDisplay } from '../utils/deadlines';
 import {
@@ -21,7 +22,7 @@ function getSharedTranslationTask(tasks = []) {
     || null;
 }
 
-function ClientModal({ client, onClose, onSave }) {
+function ClientModal({ client, clients, onSelectExisting, onClose, onSave }) {
   const { t } = useTranslation();
   const [form, setForm] = useState({
     full_name: client?.full_name || '',
@@ -48,7 +49,11 @@ function ClientModal({ client, onClose, onSave }) {
           <div className="modal-body" style={{ display: 'grid', gap: 14 }}>
             <div>
               <label className="form-label">{t('clients.fullName', 'Full Name')}</label>
-              <input
+              <ClientNameInput
+                clients={clients}
+                suggestionsEnabled={!client}
+                onSelect={onSelectExisting}
+                aria-label={t('clients.fullName', 'Full Name')}
                 className="input"
                 value={form.full_name}
                 onChange={(event) => setForm((current) => ({ ...current, full_name: event.target.value }))}
@@ -490,6 +495,13 @@ export default function ClientsPage() {
       {modalClient !== undefined && (
         <ClientModal
           client={modalClient}
+          clients={clients}
+          onSelectExisting={(clientId) => {
+            setModalClient(undefined);
+            setSearch('');
+            setStatusFilter('all');
+            selectClient(clientId);
+          }}
           onClose={() => setModalClient(undefined)}
           onSave={handleSaveClient}
         />

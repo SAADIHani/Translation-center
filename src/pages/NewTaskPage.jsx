@@ -5,6 +5,7 @@ import { api } from '../api';
 import { useSocket } from '../context/SocketContext';
 import DocumentEntriesField from '../components/DocumentEntriesField';
 import SavedClientPicker from '../components/SavedClientPicker';
+import ClientNameInput from '../components/ClientNameInput';
 import {
   SUPPORTED_LANGUAGES,
   createEmptyTranslationPair,
@@ -219,6 +220,7 @@ export default function NewTaskPage() {
 
   function handleClientSelect(clientId) {
     const client = clients.find((entry) => String(entry.id) === String(clientId));
+    setClientMode('existing');
     setForm((current) => ({
       ...current,
       client_id: clientId,
@@ -458,7 +460,11 @@ export default function NewTaskPage() {
                   <div className="client-fields-grid">
                     <div className="form-group">
                       <label className="form-label">{t('tasks.clientName')} *</label>
-                      <input
+                      <ClientNameInput
+                        clients={sortedClients}
+                        suggestionsEnabled={!isExistingClientMode}
+                        onSelect={handleClientSelect}
+                        aria-label={t('tasks.clientName')}
                         className={`input input-capitalize-first${errors.client_name ? ' input-error' : ''}`}
                         disabled={clientFieldsLocked}
                         value={form.client_name}
@@ -714,7 +720,7 @@ export default function NewTaskPage() {
                       className={`input${errors.total_price ? ' input-error' : ''}`}
                       type="number"
                       min="0"
-                      step="100"
+                      step="1"
                       value={form.total_price}
                       onChange={(event) => setField('total_price', event.target.value)}
                     />
@@ -724,7 +730,7 @@ export default function NewTaskPage() {
                   {form.completion_recipient_type === 'delivery_company' && (
                     <div className="form-group">
                       <label className="form-label" htmlFor="new-delivery-fee">{t('tasks.deliveryFee')} ({currency})</label>
-                      <input id="new-delivery-fee" className="input" type="number" min="0" step="100" value={form.delivery_fee}
+                      <input id="new-delivery-fee" className="input" type="number" min="0" step="1" value={form.delivery_fee}
                         onChange={e => setField('delivery_fee', e.target.value)} />
                       <div className="form-hint">{t('tasks.deliveryFeeHint')}</div>
                       {errors.delivery_fee && <div className="form-error">{errors.delivery_fee}</div>}

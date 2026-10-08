@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import usePageFilters from '../hooks/usePageFilters';
 import { api } from '../api';
 import { useSocket } from '../context/SocketContext';
 import StatusBadge from '../components/StatusBadge';
@@ -25,11 +26,9 @@ export default function DashboardPage() {
   const [overview, setOverview] = useState(null);
   const [recentTasks, setRecentTasks] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [datePreset, setDatePreset] = useState('year');
-  const initialRange = getPresetRange('year');
-  const [from, setFrom] = useState(initialRange.from);
-  const [to, setTo] = useState(initialRange.to);
-  const [page, setPage] = useState(1);
+  const { datePreset, setDatePreset, from, setFrom, to, setTo, page, setPage } = usePageFilters('dashboard', {
+    datePreset: 'year', from: '', to: '', page: 1,
+  });
 
   const fetchAll = useCallback(() => {
     Promise.all([api.getReportOverview(from, to), api.getTasks()])

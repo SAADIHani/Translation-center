@@ -4,6 +4,7 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   PieChart, Pie, Cell, Legend
 } from 'recharts';
+import usePageFilters from '../hooks/usePageFilters';
 import { api } from '../api';
 import { useSocket } from '../context/SocketContext';
 import DateRangeFilter from '../components/DateRangeFilter';
@@ -36,14 +37,11 @@ export default function ReportsPage() {
   const [byLanguage, setByLanguage] = useState([]);
   const [translatorProd, setTranslatorProd] = useState([]);
   const [seniorProd, setSeniorProd] = useState([]);
-  const [datePreset, setDatePreset] = useState('month');
-  const initialRange = getPresetRange('month');
-  const [from, setFrom] = useState(initialRange.from);
-  const [to, setTo] = useState(initialRange.to);
+  const { datePreset, setDatePreset, from, setFrom, to, setTo, translatorPage, setTranslatorPage, seniorPage, setSeniorPage } = usePageFilters('reports', {
+    datePreset: 'month', from: '', to: '', translatorPage: 1, seniorPage: 1,
+  });
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState('');
-  const [translatorPage, setTranslatorPage] = useState(1);
-  const [seniorPage, setSeniorPage] = useState(1);
 
   useEffect(() => { fetchAll(); }, [from, to]);
   useEffect(() => {

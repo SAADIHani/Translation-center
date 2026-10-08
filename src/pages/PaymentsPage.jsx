@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import usePageFilters from '../hooks/usePageFilters';
 import { api } from '../api';
 import { useSocket } from '../context/SocketContext';
 import DateRangeFilter from '../components/DateRangeFilter';
@@ -14,11 +15,9 @@ export default function PaymentsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [search, setSearch] = useState('');
-  const [datePreset, setDatePreset] = useState('today');
-  const initialRange = getPresetRange('today');
-  const [from, setFrom] = useState(initialRange.from);
-  const [to, setTo] = useState(initialRange.to);
-  const [page, setPage] = useState(1);
+  const { datePreset, setDatePreset, from, setFrom, to, setTo, page, setPage } = usePageFilters('payments', {
+    datePreset: 'today', from: '', to: '', page: 1,
+  });
 
   const fetchPayments = useCallback(() => {
     api.getPayments()

@@ -7,6 +7,7 @@ import { useSocket } from '../context/SocketContext';
 import DocumentEntriesField from '../components/DocumentEntriesField';
 import PasswordInput from '../components/PasswordInput';
 import SavedClientPicker from '../components/SavedClientPicker';
+import ClientNameInput from '../components/ClientNameInput';
 import StatusBadge from '../components/StatusBadge';
 import {
   SUPPORTED_LANGUAGES,
@@ -429,6 +430,7 @@ export default function TaskDetailPage() {
 
   function handleEditClientSelect(clientId) {
     const client = clients.find((entry) => String(entry.id) === String(clientId));
+    setEditClientMode('existing');
     setEditForm((current) => ({
       ...current,
       client_id: clientId,
@@ -1430,7 +1432,11 @@ export default function TaskDetailPage() {
               <div className="client-fields-grid">
                 <div className="form-group">
                   <label className="form-label">{t('tasks.clientName')} *</label>
-                  <input
+                  <ClientNameInput
+                    clients={sortedClients}
+                    suggestionsEnabled={!isExistingEditClientMode}
+                    onSelect={handleEditClientSelect}
+                    aria-label={t('tasks.clientName')}
                     className={`input input-capitalize-first${editErrors.client_name ? ' input-error' : ''}`}
                     disabled={editClientFieldsLocked}
                     value={editForm.client_name}

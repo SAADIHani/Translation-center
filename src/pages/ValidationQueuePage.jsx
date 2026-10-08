@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { matchesTaskSearch, sortTasks } from '../utils/taskSearch';
 import TaskSortSelect from '../components/TaskSortSelect';
+import usePageFilters from '../hooks/usePageFilters';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -23,14 +24,11 @@ export default function ValidationQueuePage() {
   const [tasks, setTasks] = useState([]);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState('date_desc');
+  const { datePreset, setDatePreset, from, setFrom, to, setTo, myPage, setMyPage, availablePage, setAvailablePage } = usePageFilters('validation_queue', {
+    datePreset: 'today', from: '', to: '', myPage: 1, availablePage: 1,
+  });
   const [loading, setLoading] = useState(true);
   const [claiming, setClaiming] = useState(null);
-  const [datePreset, setDatePreset] = useState('today');
-  const initialRange = getPresetRange('today');
-  const [from, setFrom] = useState(initialRange.from);
-  const [to, setTo] = useState(initialRange.to);
-  const [myPage, setMyPage] = useState(1);
-  const [availablePage, setAvailablePage] = useState(1);
 
   const fetchQueue = useCallback(() => {
     setLoading(true);

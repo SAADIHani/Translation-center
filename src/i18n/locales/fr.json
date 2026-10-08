@@ -446,7 +446,8 @@
     "blacklistWarning": "Ce client est sur la liste noire.",
     "blacklistMatchWarning": "Cette saisie correspond à une fiche client bloquée existante.",
     "blacklistReasonInline": "Motif : {{reason}}",
-    "phone2": "Téléphone 2"
+    "phone2": "Téléphone 2",
+    "nameMatchHint": "Un client enregistré correspond à ce nom. Sélectionnez-le pour utiliser sa fiche, ou continuez à saisir un nouveau client."
   },
   "expenses": {
     "addButton": "Ajouter une dépense",

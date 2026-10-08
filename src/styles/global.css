@@ -1799,6 +1799,18 @@ button, input, select, textarea { font: inherit; }
   box-shadow: 0 0 0 3px var(--accent-soft), inset 0 1px 0 rgba(255,255,255,0.5);
 }
 
+.client-name-suggestions {
+  margin-top: 8px;
+  border-radius: 14px;
+}
+
+.client-name-suggestions-hint {
+  padding: 11px 14px 8px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .saved-client-picker.saved-client-picker-error {
   border-color: var(--red);
 }
