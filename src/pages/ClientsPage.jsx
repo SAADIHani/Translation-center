@@ -5,6 +5,9 @@ import { api, apiFetch } from '../api';
 import { useSocket } from '../context/SocketContext';
 import StatusBadge from '../components/StatusBadge';
 import ClientNameInput from '../components/ClientNameInput';
+import PaginationControls from '../components/PaginationControls';
+import usePageFilters from '../hooks/usePageFilters';
+import { paginate } from '../utils/dateFilters';
 import { summarizeTranslationPairs } from '../utils/translationPairs';
 import { formatDeadlineForDisplay } from '../utils/deadlines';
 import {
@@ -14,6 +17,9 @@ import {
 } from '../utils/translationWorkspace';
 
 import { isValidPhoneNumber } from '../utils/phone';
+
+const DIRECTORY_PAGE_SIZE = 8;
+const HISTORY_PAGE_SIZE = 6;
 
 function getSharedTranslationTask(tasks = []) {
   return tasks.find((task) => task.status === 'completed')
@@ -127,7 +133,9 @@ export default function ClientsPage() {
   const { addToast, subscribe } = useSocket();
   const navigate = useNavigate();
   const [clients, setClients] = useState([]);
-  const [selectedId, setSelectedId] = useState(null);
+  const { selectedId, setSelectedId, directoryPage, setDirectoryPage, historyPage, setHistoryPage } = usePageFilters('clients', {
+    selectedId: '', directoryPage: 1, historyPage: 1,
+  });
   const [selectedClient, setSelectedClient] = useState(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -139,8 +147,13 @@ export default function ClientsPage() {
     try {
       const data = await api.getClients();
       setClients(data);
-      const resolvedSelectedId = nextSelectedId || selectedId || data[0]?.id || null;
-      setSelectedId(resolvedSelectedId);
+      const preferredId = nextSelectedId || selectedId;
+      const resolvedSelectedId = data.find((entry) => String(entry.id) === String(preferredId))?.id || data[0]?.id || null;
+      setSelectedId(resolvedSelectedId ? String(resolvedSelectedId) : '');
+      if (String(resolvedSelectedId || '') !== String(selectedId)) setHistoryPage(1);
+      if (nextSelectedId && String(nextSelectedId) !== String(selectedId)) {
+        setDirectoryPage(Math.floor(data.findIndex((entry) => entry.id === resolvedSelectedId) / DIRECTORY_PAGE_SIZE) + 1);
+      }
       if (resolvedSelectedId) {
         const detail = await api.getClient(resolvedSelectedId);
         setSelectedClient(detail);
@@ -168,7 +181,8 @@ export default function ClientsPage() {
   }, [selectedId, subscribe]);
 
   async function selectClient(id) {
-    setSelectedId(id);
+    if (String(id) !== String(selectedId)) setHistoryPage(1);
+    setSelectedId(String(id));
     try {
       const detail = await api.getClient(id);
       setSelectedClient(detail);
@@ -273,6 +287,9 @@ export default function ClientsPage() {
     });
   }, [clients, search, statusFilter]);
 
+  const pagedClients = paginate(filteredClients, directoryPage, DIRECTORY_PAGE_SIZE);
+  const pagedHistory = paginate(selectedClient?.tasks || [], historyPage, HISTORY_PAGE_SIZE);
+
   useEffect(() => {
     if (loading) return undefined;
 
@@ -281,16 +298,20 @@ export default function ClientsPage() {
 
     const nextSelectedId = filteredClients[0]?.id || null;
     if (!nextSelectedId) {
-      setSelectedId(null);
+      setSelectedId('');
       setSelectedClient(null);
+      setHistoryPage(1);
       return undefined;
     }
 
     let cancelled = false;
-    setSelectedId(nextSelectedId);
     api.getClient(nextSelectedId)
       .then((detail) => {
-        if (!cancelled) setSelectedClient(detail);
+        if (!cancelled) {
+          setSelectedId(String(nextSelectedId));
+          setSelectedClient(detail);
+          setHistoryPage(1);
+        }
       })
       .catch((error) => {
         if (!cancelled) addToast(error.message, 'error');
@@ -319,7 +340,7 @@ export default function ClientsPage() {
             <input
               placeholder={t('clients.search', 'Search clients')}
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => { setSearch(event.target.value); setDirectoryPage(1); }}
             />
           </div>
           <select
@@ -327,7 +348,7 @@ export default function ClientsPage() {
             style={{ width: 180 }}
             aria-label={t('clients.filterStatus', 'Filter clients')}
             value={statusFilter}
-            onChange={(event) => setStatusFilter(event.target.value)}
+            onChange={(event) => { setStatusFilter(event.target.value); setDirectoryPage(1); }}
           >
             <option value="all">{t('clients.filterAll', 'All clients')}</option>
             <option value="blocked">{t('clients.filterBlocked', 'Blocked only')}</option>
@@ -338,37 +359,38 @@ export default function ClientsPage() {
         </div>
       </div>
 
-      <div className="page-body">
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 0.9fr) minmax(0, 1.6fr)', gap: 20 }}>
-          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-            <div className="card-header" style={{ padding: '18px 18px 12px' }}>
+      <div className="page-body clients-page">
+        <div className="clients-layout">
+          <div className="card clients-directory-card">
+            <div className="card-header clients-directory-head">
               <div>
                 <div className="card-title">{t('clients.directory', 'Client Directory')}</div>
                 <div className="card-subtitle">{clientRecordsLabel}</div>
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
+            <div className="clients-directory-list">
               {loading ? (
                 <div className="empty-state"><p>{t('common.loading')}</p></div>
               ) : filteredClients.length === 0 ? (
                 <div className="empty-state"><p>{t('clients.empty', 'No clients found')}</p></div>
               ) : (
-                filteredClients.map((client) => (
+                pagedClients.pageItems.map((client) => (
                   <button
                     key={client.id}
                     type="button"
-                    className={`client-list-item${selectedId === client.id ? ' active' : ''}`}
+                    className={`client-list-item${String(selectedId) === String(client.id) ? ' active' : ''}`}
+                    aria-pressed={String(selectedId) === String(client.id)}
                     onClick={() => selectClient(client.id)}
                   >
-                    <div>
+                    <div className="clients-directory-copy">
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{client.full_name}</div>
                         {client.is_blacklisted ? (
                           <span className="badge badge-returned">{t('clients.blacklistedShort', 'Blocked')}</span>
                         ) : null}
                       </div>
-                      <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 4 }}>{client.phone || t('common.notAvailable', 'No phone')}</div>
+                      <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 1 }}>{client.phone || t('common.notAvailable', 'No phone')}</div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                       <span className="badge badge-assigned">{client.tasks_count || 0}</span>
@@ -377,27 +399,31 @@ export default function ClientsPage() {
                 ))
               )}
             </div>
+            {!loading && <div className="clients-pagination">
+              <PaginationControls t={t} page={pagedClients.currentPage} totalPages={pagedClients.totalPages} onChange={setDirectoryPage} />
+            </div>}
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          <div className="clients-profile-column">
             {!selectedClient ? (
               <div className="card empty-state">
                 <p>{t('clients.selectPrompt', 'Select a client to view details')}</p>
               </div>
             ) : (
               <>
-                <div className="card">
-                  <div className="card-header">
+                <div className="card clients-profile-card">
+                  <div className="card-header clients-profile-head">
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                         <div className="card-title">{selectedClient.full_name}</div>
+                        <span className="badge badge-assigned">{selectedClient.tasks_count || 0} {t('nav.tasks')}</span>
                         {selectedClient.is_blacklisted ? (
                           <span className="badge badge-returned">{t('clients.blacklisted', 'Blocked Client')}</span>
                         ) : null}
                       </div>
                       <div className="card-subtitle">{t('clients.createdAt', 'Created')} {new Date(selectedClient.created_at).toLocaleDateString()}</div>
                     </div>
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <div className="clients-profile-actions">
                       <button className="btn btn-ghost btn-sm" onClick={() => setModalClient(selectedClient)}>
                         {t('common.edit')}
                       </button>
@@ -428,7 +454,7 @@ export default function ClientsPage() {
                     </div>
                   ) : null}
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 14 }}>
+                  <div className="clients-profile-contacts">
                     <div className="data-panel">
                       <div className="hero-meta-label">{t('clients.phone', 'Phone Number')}</div>
                       <div className="hero-meta-value" style={{ fontSize: 16 }}>{selectedClient.phone || '—'}</div>
@@ -438,14 +464,10 @@ export default function ClientsPage() {
                       <div className="hero-meta-label">{t('clients.email', 'Email')}</div>
                       <div className="hero-meta-value" style={{ fontSize: 16 }}>{selectedClient.email || '—'}</div>
                     </div>
-                    <div className="data-panel">
-                      <div className="hero-meta-label">{t('tasks.filesCount')}</div>
-                      <div className="hero-meta-value" style={{ fontSize: 16 }}>{selectedClient.tasks_count || 0}</div>
-                    </div>
                   </div>
                 </div>
 
-                <div className="card">
+                <div className="card clients-history-card">
                   <div className="card-header">
                     <div>
                       <div className="card-title">{t('clients.history', 'Translation History')}</div>
@@ -466,7 +488,7 @@ export default function ClientsPage() {
                           </tr>
                         </thead>
                         <tbody>
-                          {selectedClient.tasks.map((task) => (
+                          {pagedHistory.pageItems.map((task) => (
                             <tr key={task.id}>
                               <td className="font-bold">#{String(task.id).padStart(4, '0')}</td>
                               <td>{summarizeTranslationPairs(task)}</td>
@@ -485,6 +507,7 @@ export default function ClientsPage() {
                   ) : (
                     <div className="empty-state"><p>{t('clients.noHistory', 'No task history yet')}</p></div>
                   )}
+                  <PaginationControls t={t} page={pagedHistory.currentPage} totalPages={pagedHistory.totalPages} onChange={setHistoryPage} />
                 </div>
               </>
             )}
@@ -500,6 +523,7 @@ export default function ClientsPage() {
             setModalClient(undefined);
             setSearch('');
             setStatusFilter('all');
+            setDirectoryPage(Math.floor(clients.findIndex((entry) => String(entry.id) === String(clientId)) / DIRECTORY_PAGE_SIZE) + 1);
             selectClient(clientId);
           }}
           onClose={() => setModalClient(undefined)}

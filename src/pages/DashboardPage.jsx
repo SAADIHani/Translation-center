@@ -8,7 +8,7 @@ import StatusBadge from '../components/StatusBadge';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, PieChart, Pie, Legend } from 'recharts';
 import DateRangeFilter from '../components/DateRangeFilter';
 import PaginationControls from '../components/PaginationControls';
-import { getPresetRange, paginate } from '../utils/dateFilters';
+import { getPresetRange, isWithinDateRange, paginate } from '../utils/dateFilters';
 import { summarizeTranslationPairs } from '../utils/translationPairs';
 import { formatDeadlineForDisplay } from '../utils/deadlines';
 
@@ -34,7 +34,7 @@ export default function DashboardPage() {
     Promise.all([api.getReportOverview(from, to), api.getTasks()])
       .then(([ov, tasks]) => {
         setOverview(ov);
-        setRecentTasks(tasks.filter(task => task.created_at >= `${from}T00:00:00` && task.created_at <= `${to}T23:59:59`));
+        setRecentTasks(tasks.filter(task => isWithinDateRange(task.created_at, from, to)));
       })
       .catch(() => {})
       .finally(() => setLoading(false));
@@ -51,17 +51,10 @@ export default function DashboardPage() {
 
   if (loading) return <div className="empty-state"><p>{t('common.loading')}</p></div>;
 
-  const pagedRecentTasks = paginate(recentTasks, page, 8);
+  const pagedRecentTasks = paginate(recentTasks, page, 5);
 
   function openOverdueTasks() {
     navigate('/tasks?overdue=1');
-  }
-
-  function handleActionKeyDown(event, action) {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      action();
-    }
   }
 
   function handlePresetChange(preset) {
@@ -87,14 +80,31 @@ export default function DashboardPage() {
     ? t('dashboard.overdueAlertOne', '1 overdue task')
     : t('dashboard.overdueAlertMany', { count: overdueCount, defaultValue: '{{count}} overdue tasks' });
 
+  const statistics = [
+    { label: t('dashboard.totalTasks'), value: overview?.totalTasks ?? 0, icon: '📋', color: 'var(--accent)' },
+    { label: t('status.completed'), value: overview?.counts?.completed ?? 0, icon: '✓', color: 'var(--green)' },
+    { label: t('dashboard.overdue'), value: overview?.overdueTasks ?? 0, icon: '⚠', color: 'var(--red)', action: openOverdueTasks },
+    { label: t('dashboard.totalPayments'), value: `${(overview?.totalPayments ?? 0).toLocaleString()} ${currency}`, icon: '💰', color: 'var(--green)' },
+    { label: t('dashboard.avgTurnaround'), value: overview?.avgTurnaround ? `${overview.avgTurnaround.toFixed(1)} ${t('dashboard.hours')}` : '—', icon: '⏱', color: 'var(--purple)' },
+    { label: t('dashboard.openWorkflow'), value: (overview?.totalTasks ?? 0) - (overview?.counts?.completed ?? 0), icon: '⇄', color: 'var(--accent)' },
+    { label: t('dashboard.validationReady'), value: (overview?.counts?.in_review ?? 0) + (overview?.counts?.validating ?? 0), icon: '☑', color: 'var(--green)' },
+    { label: t('status.advance_paid'), value: overview?.counts?.advance_paid ?? 0, icon: '💳', color: 'var(--yellow)' },
+  ];
+
   return (
     <>
-      <div className="topbar">
-        <span className="topbar-title">{t('appName')} — {t('dashboard.title')}</span>
-      </div>
-
-      <div className="page-body">
-        <div style={{ marginBottom: 16 }}>
+      <div className="topbar dashboard-topbar">
+        <div className="dashboard-topbar-main">
+          <span className="topbar-title">{t('dashboard.title')}</span>
+          {overdueCount > 0 && (
+            <button type="button" className="btn btn-ghost btn-sm dashboard-overdue-link" onClick={openOverdueTasks}>
+              <span className="overdue-dot" aria-hidden="true" />
+              <span>{overdueAlertLabel}</span>
+              <span className="dashboard-overdue-action">{t('tasks.openOverdueList')} →</span>
+            </button>
+          )}
+        </div>
+        <div className="dashboard-date-filter">
           <DateRangeFilter
             t={t}
             preset={datePreset}
@@ -105,110 +115,28 @@ export default function DashboardPage() {
             onToChange={(value) => { setDatePreset('custom'); setTo(value); setPage(1); }}
           />
         </div>
+      </div>
 
-        {overdueCount > 0 && (
-          <div className="alert-banner">
-            <div className="overdue-dot" />
-            {overdueAlertLabel} - {t('alerts.overdue')}
-            <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={openOverdueTasks}>
-              {t('tasks.openOverdueList')}
-            </button>
-          </div>
-        )}
-
-        <div className="hero-strip">
-          <div className="card hero-panel">
-            <div className="hero-kicker">{t('dashboard.heroKicker')}</div>
-            <div className="hero-title">{t('dashboard.heroTitle')}</div>
-            <div className="hero-text">
-              {t('dashboard.heroText')}
-            </div>
-            <div className="hero-meta">
-              <div className="hero-meta-item">
-                <div className="hero-meta-label">{t('dashboard.openWorkflow')}</div>
-                <div className="hero-meta-value">{(overview?.totalTasks ?? 0) - (overview?.counts?.completed ?? 0)}</div>
-              </div>
-              <div className="hero-meta-item">
-                <div className="hero-meta-label">{t('dashboard.validationReady')}</div>
-                <div className="hero-meta-value">{(overview?.counts?.in_review ?? 0) + (overview?.counts?.validating ?? 0)}</div>
-              </div>
-            </div>
-          </div>
-
-          <div className="card">
-            <div className="card-header">
-              <div>
-                <div className="card-title">{t('dashboard.controlSignal')}</div>
-                <div className="card-subtitle">{t('dashboard.riskMarkers')}</div>
-              </div>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div className="data-panel">
-                <div className="hero-meta-label">{t('dashboard.overdueAlert')}</div>
-                <div className="hero-meta-value" style={{ color: 'var(--red)' }}>{overview?.overdueTasks ?? 0}</div>
-              </div>
-              <div className="data-panel">
-                <div className="hero-meta-label">{t('status.advance_paid')}</div>
-                <div className="hero-meta-value" style={{ color: 'var(--yellow)' }}>{overview?.counts?.advance_paid ?? 0}</div>
-              </div>
-              <div className="data-panel">
-                <div className="hero-meta-label">{t('dashboard.validatedView')}</div>
-                <div className="hero-meta-value" style={{ color: 'var(--green)' }}>{overview?.counts?.completed ?? 0}</div>
-              </div>
-            </div>
-          </div>
+      <div className="page-body dashboard-page">
+        <div className="dashboard-statistics">
+          {statistics.map(({ label, value, icon, color, action }) => {
+            const Tag = action ? 'button' : 'div';
+            return (
+              <Tag key={label} type={action ? 'button' : undefined} className={`stat-card${action ? ' stat-card-action' : ''}`} onClick={action}>
+                <div className="stat-icon" style={{ color }} aria-hidden="true">{icon}</div>
+                <div>
+                  <div className="stat-value" style={{ color }}>{value}</div>
+                  <div className="stat-label">{label}</div>
+                </div>
+              </Tag>
+            );
+          })}
         </div>
 
-        <div className="stats-grid">
-          <div className="stat-card">
-            <div className="stat-icon" style={{ background: 'var(--accent-dim)', color: 'var(--accent)' }}>📋</div>
-            <div>
-              <div className="stat-label">{t('dashboard.totalTasks')}</div>
-              <div className="stat-value">{overview?.totalTasks ?? 0}</div>
-            </div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-icon" style={{ background: 'var(--green-soft)', color: 'var(--green)' }}>✓</div>
-            <div>
-              <div className="stat-label">{t('status.completed')}</div>
-              <div className="stat-value" style={{ color: 'var(--green)' }}>{overview?.counts?.completed ?? 0}</div>
-            </div>
-          </div>
-          <div
-            className="stat-card stat-card-action"
-            role="button"
-            tabIndex={0}
-            onClick={openOverdueTasks}
-            onKeyDown={(event) => handleActionKeyDown(event, openOverdueTasks)}
-          >
-            <div className="stat-icon" style={{ background: 'var(--red-soft)', color: 'var(--red)' }}>⚠</div>
-            <div>
-              <div className="stat-label">{t('dashboard.overdue')}</div>
-              <div className="stat-value" style={{ color: 'var(--red)' }}>{overview?.overdueTasks ?? 0}</div>
-            </div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-icon" style={{ background: 'var(--yellow-soft)', color: 'var(--yellow)' }}>💰</div>
-            <div>
-              <div className="stat-label">{t('dashboard.totalPayments')}</div>
-              <div className="stat-value">{(overview?.totalPayments ?? 0).toLocaleString()}</div>
-              <div className="stat-sub">{currency}</div>
-            </div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-icon" style={{ background: 'var(--purple-soft)', color: 'var(--purple)' }}>⏱</div>
-            <div>
-              <div className="stat-label">{t('dashboard.avgTurnaround')}</div>
-              <div className="stat-value">{overview?.avgTurnaround ? overview.avgTurnaround.toFixed(1) : '—'}</div>
-              <div className="stat-sub">{t('dashboard.hours')}</div>
-            </div>
-          </div>
-        </div>
-
-        <div className="grid-2" style={{ marginBottom: 24 }}>
-          <div className="card">
+        <div className="dashboard-charts">
+          <div className="card dashboard-chart-card">
             <div className="card-header"><div className="card-title">{t('dashboard.tasksByStatus')}</div></div>
-            <ResponsiveContainer width="100%" height={200}>
+            <ResponsiveContainer width="100%" height={150}>
               <BarChart data={barData} margin={{ top: 0, right: 0, left: -20, bottom: 0 }}>
                 <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#64748b' }} />
                 <YAxis tick={{ fontSize: 10, fill: '#64748b' }} allowDecimals={false} />
@@ -224,11 +152,11 @@ export default function DashboardPage() {
             </ResponsiveContainer>
           </div>
 
-          <div className="card">
-            <div className="card-header"><div className="card-title">Distribution</div></div>
-            <ResponsiveContainer width="100%" height={200}>
+          <div className="card dashboard-chart-card">
+            <div className="card-header"><div className="card-title">{t('reports.statusDistribution')}</div></div>
+            <ResponsiveContainer width="100%" height={150}>
               <PieChart>
-                <Pie data={pieData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={75} paddingAngle={2}>
+                <Pie data={pieData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={48} paddingAngle={2}>
                   {pieData.map((entry, i) => <Cell key={i} fill={entry.color} />)}
                 </Pie>
                 <Tooltip
@@ -241,10 +169,10 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        <div className="card">
+        <div className="card dashboard-recent-card">
           <div className="card-header">
             <div className="card-title">{t('dashboard.recentTasks')}</div>
-            <button className="btn btn-ghost btn-sm" onClick={() => navigate('/tasks')}>View All →</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => navigate('/tasks')}>{t('dashboard.viewAllTasks')} →</button>
           </div>
           {recentTasks.length === 0 ? (
             <div className="empty-state"><div className="empty-icon">📭</div><p>{t('tasks.noTasks')}</p></div>
@@ -256,7 +184,7 @@ export default function DashboardPage() {
                   <tr>
                     <th>#</th>
                     <th>{t('tasks.client')}</th>
-                    <th>Languages</th>
+                    <th>{t('tasks.languages')}</th>
                     <th>{t('tasks.deadline')}</th>
                     <th>{t('tasks.status')}</th>
                     <th>{t('tasks.assignedTo')}</th>
@@ -276,7 +204,7 @@ export default function DashboardPage() {
                 </tbody>
               </table>
             </div>
-            <div style={{ paddingTop: 12 }}>
+            <div className="dashboard-pagination">
               <PaginationControls t={t} page={pagedRecentTasks.currentPage} totalPages={pagedRecentTasks.totalPages} onChange={setPage} />
             </div>
             </>

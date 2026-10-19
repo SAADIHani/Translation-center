@@ -108,6 +108,9 @@ export default function NewTaskPage() {
   const [documentEntries, setDocumentEntries] = useState(
     () => restoreDraftDocumentEntries(savedDraft?.documentEntries) || [createEmptyDocumentEntry()],
   );
+  const [uploadsOpen, setUploadsOpen] = useState(() => documentEntries.some((entry) => (
+    entry.category_key || entry.document_type_id || entry.files?.length > 0
+  )));
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState({});
 
@@ -295,6 +298,7 @@ export default function NewTaskPage() {
     const nextErrors = validate();
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors);
+      if (nextErrors.document_entries) setUploadsOpen(true);
       return;
     }
 
@@ -346,357 +350,335 @@ export default function NewTaskPage() {
 
   return (
     <>
-      <div className="topbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+      <div className="topbar new-task-topbar">
+        <div className="new-task-title">
           <button className="btn btn-ghost btn-sm" onClick={() => navigate('/tasks')}>
             ← {t('common.back')}
           </button>
           <span className="topbar-title">{t('nav.newTask')}</span>
         </div>
+        <div className="new-task-date">
+          <span>{t('tasks.creationDate', 'Creation Date')}</span>
+          <strong>{todayLabel}</strong>
+        </div>
       </div>
 
-      <div className="page-body">
-        <div style={{ maxWidth: 1220, margin: '0 auto' }}>
-          <form className="card" onSubmit={handleSubmit}>
-            <div className="card-header" style={{ marginBottom: 18 }}>
-              <div>
-                <div className="card-title">{t('tasks.newTaskTitle')}</div>
-                <div className="card-subtitle">{t('tasks.newTaskSubtitle')}</div>
+      <div className="page-body new-task-page">
+        <form className="new-task-form" onSubmit={handleSubmit}>
+          <div className="new-task-grid">
+            <section className="card new-task-client-section">
+              <div className="card-header new-task-client-header">
+                <div className="card-title">{t('tasks.taskInfo')}</div>
+                <div className="client-mode-switch" role="tablist" aria-label={t('tasks.client', 'Client')}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isExistingClientMode}
+                    className={`client-mode-option${isExistingClientMode ? ' active' : ''}`}
+                    onClick={() => handleClientModeChange('existing')}
+                    disabled={sortedClients.length === 0}
+                  >
+                    <span className="client-mode-option-title">{t('clients.pickExisting', 'Saved Client')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={!isExistingClientMode}
+                    className={`client-mode-option${!isExistingClientMode ? ' active' : ''}`}
+                    onClick={() => handleClientModeChange('new')}
+                  >
+                    <span className="client-mode-option-title">{t('clients.addNew', 'New Client')}</span>
+                  </button>
+                </div>
               </div>
-            </div>
+              {isExistingClientMode && (
+                <div className="form-group new-task-saved-client">
+                  <label className="form-label">{t('clients.selectExisting', 'Choose a saved client')}</label>
+                  <SavedClientPicker compact clients={sortedClients} value={form.client_id}
+                    onSelect={handleClientSelect} error={errors.client_id} />
+                  {errors.client_id && <div className="form-error">{errors.client_id}</div>}
+                </div>
+              )}
+              {blockedClient ? (
+                <div className="alert-banner" style={{ marginBottom: 14 }}>
+                  <span aria-hidden="true">⛔</span>
+                  <span>
+                    {isExistingClientMode
+                      ? t('clients.blacklistWarning', 'This client is on the blacklist.')
+                      : t('clients.blacklistMatchWarning', 'This entry matches a saved blocked client profile.')}
+                    {blockedClient.blacklist_note ? ` ${t('clients.blacklistReasonInline', { reason: blockedClient.blacklist_note, defaultValue: `Reason: ${blockedClient.blacklist_note}` })}` : ''}
+                  </span>
+                </div>
+              ) : null}
 
-            <div className="task-form-main-grid">
-              <div className="task-form-section-stack">
-                <div className="card" style={{ padding: 18 }}>
-                  <div className="card-title" style={{ marginBottom: 14 }}>{t('tasks.taskInfo')}</div>
+              <div className="client-fields-grid">
+                <div className="form-group">
+                  <label className="form-label">{t('tasks.clientName')} *</label>
+                  <ClientNameInput
+                    clients={sortedClients}
+                    suggestionsEnabled={!isExistingClientMode}
+                    onSelect={handleClientSelect}
+                    aria-label={t('tasks.clientName')}
+                    className={`input input-capitalize-first${errors.client_name ? ' input-error' : ''}`}
+                    disabled={clientFieldsLocked}
+                    value={form.client_name}
+                    onChange={(event) => setField('client_name', event.target.value)}
+                    placeholder={clientFieldsLocked ? t('clients.noExistingYet', 'Choose a client') : t('tasks.clientNamePlaceholder', 'Enter the client name')}
+                  />
+                  {errors.client_name && <div className="form-error">{errors.client_name}</div>}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">{t('clients.phone', 'Phone Number')} {t('common.optional', '(optional)')}</label>
+                  <input
+                    className={`input${errors.client_phone ? ' input-error' : ''}`}
+                    disabled={clientFieldsLocked}
+                    value={form.client_phone}
+                    onChange={(event) => setField('client_phone', event.target.value)}
+                    placeholder={clientFieldsLocked ? t('clients.noExistingYet', 'Choose a client') : t('clients.phonePlaceholder', 'Enter the client phone number')}
+                  />
+                  {errors.client_phone && <div className="form-error">{errors.client_phone}</div>}
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="new-client-phone2">{t('clients.phone2')} {t('common.optional')}</label>
+                  <input id="new-client-phone2" className={`input${errors.client_phone2 ? ' input-error' : ''}`} type="tel" disabled={clientFieldsLocked}
+                    value={form.client_phone2} onChange={e => setField('client_phone2', e.target.value)} placeholder="+33 6 12 34 56 78" />
+                  {errors.client_phone2 && <div className="form-error">{errors.client_phone2}</div>}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">{t('clients.email', 'Email')} {t('common.optional', '(optional)')}</label>
+                  <input
+                    className={`input${errors.client_email ? ' input-error' : ''}`}
+                    disabled={clientFieldsLocked}
+                    type="email"
+                    value={form.client_email}
+                    onChange={(event) => setField('client_email', event.target.value)}
+                    placeholder={clientFieldsLocked ? t('clients.noExistingYet', 'Choose a client') : t('clients.emailPlaceholder', 'Enter the client email address')}
+                  />
+                  {errors.client_email && <div className="form-error">{errors.client_email}</div>}
+                </div>
+              </div>
 
-                  <div className="task-intake-overview">
-                    <div className="task-static-card">
-                      <div className="task-static-label">{t('tasks.creationDate', 'Creation Date')}</div>
-                      <div className="task-static-value">{todayLabel}</div>
-                      <div className="form-hint">{t('tasks.creationDateHint', 'Automatically added when the task is saved.')}</div>
-                    </div>
-
-                    <div className="client-mode-card">
-                      <div className="client-mode-card-head">
-                        <div className="client-mode-copy">
-                          <div className="task-static-label">{t('tasks.client', 'Client')}</div>
-                          <div className="client-mode-title-row">
-                            <div className="client-mode-title">{t('clients.modeTitle', 'Choose client')}</div>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="client-mode-switch" role="tablist" aria-label={t('tasks.client', 'Client')}>
-                        <button
-                          type="button"
-                          className={`client-mode-option${isExistingClientMode ? ' active' : ''}`}
-                          onClick={() => handleClientModeChange('existing')}
-                          disabled={sortedClients.length === 0}
-                        >
-                          <span className="client-mode-option-title">{t('clients.pickExisting', 'Saved Client')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`client-mode-option${!isExistingClientMode ? ' active' : ''}`}
-                          onClick={() => handleClientModeChange('new')}
-                        >
-                          <span className="client-mode-option-title">{t('clients.addNew', 'New Client')}</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {isExistingClientMode && (
-                    <div className="client-intake-banner">
-                      <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label className="form-label">{t('clients.selectExisting', 'Choose a saved client')}</label>
-                        <SavedClientPicker
-                          clients={sortedClients}
-                          value={form.client_id}
-                          onSelect={handleClientSelect}
-                          error={errors.client_id}
-                        />
-                        {errors.client_id && <div className="form-error">{errors.client_id}</div>}
-                      </div>
-
-                      {selectedClient ? (
-                        <div className="client-directory-preview">
-                          <div>
-                            <div className="client-directory-preview-kicker">{t('clients.selectionReady', 'Active profile')}</div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <div className="client-directory-preview-name">{selectedClient.full_name}</div>
-                              {selectedClient.is_blacklisted ? (
-                                <span className="badge badge-returned">{t('clients.blacklistedShort', 'Blocked')}</span>
-                              ) : null}
-                            </div>
-                          </div>
-
-                          <div className="client-directory-preview-meta">
-                            {selectedClient.phone && <span className="client-directory-pill">☎ {selectedClient.phone}</span>}
-                            {selectedClient.email && <span className="client-directory-pill">✉ {selectedClient.email}</span>}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="client-directory-empty">
-                          <strong>{t('clients.noExistingYet', 'Choose a client')}</strong>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {blockedClient ? (
-                    <div className="alert-banner" style={{ marginBottom: 14 }}>
-                      <span aria-hidden="true">⛔</span>
-                      <span>
-                        {isExistingClientMode
-                          ? t('clients.blacklistWarning', 'This client is on the blacklist.')
-                          : t('clients.blacklistMatchWarning', 'This entry matches a saved blocked client profile.')}
-                        {blockedClient.blacklist_note ? ` ${t('clients.blacklistReasonInline', { reason: blockedClient.blacklist_note, defaultValue: `Reason: ${blockedClient.blacklist_note}` })}` : ''}
-                      </span>
-                    </div>
-                  ) : null}
-
-                  <div className="client-fields-grid">
-                    <div className="form-group">
-                      <label className="form-label">{t('tasks.clientName')} *</label>
-                      <ClientNameInput
-                        clients={sortedClients}
-                        suggestionsEnabled={!isExistingClientMode}
-                        onSelect={handleClientSelect}
-                        aria-label={t('tasks.clientName')}
-                        className={`input input-capitalize-first${errors.client_name ? ' input-error' : ''}`}
-                        disabled={clientFieldsLocked}
-                        value={form.client_name}
-                        onChange={(event) => setField('client_name', event.target.value)}
-                        placeholder={clientFieldsLocked ? t('clients.noExistingYet', 'Choose a client') : t('tasks.clientNamePlaceholder', 'Enter the client name')}
-                      />
-                      {errors.client_name && <div className="form-error">{errors.client_name}</div>}
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">{t('clients.phone', 'Phone Number')} {t('common.optional', '(optional)')}</label>
-                      <input
-                        className={`input${errors.client_phone ? ' input-error' : ''}`}
-                        disabled={clientFieldsLocked}
-                        value={form.client_phone}
-                        onChange={(event) => setField('client_phone', event.target.value)}
-                        placeholder={clientFieldsLocked ? t('clients.noExistingYet', 'Choose a client') : t('clients.phonePlaceholder', 'Enter the client phone number')}
-                      />
-                      {errors.client_phone && <div className="form-error">{errors.client_phone}</div>}
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label" htmlFor="new-client-phone2">{t('clients.phone2')} {t('common.optional')}</label>
-                      <input id="new-client-phone2" className={`input${errors.client_phone2 ? ' input-error' : ''}`} type="tel" disabled={clientFieldsLocked}
-                        value={form.client_phone2} onChange={e => setField('client_phone2', e.target.value)} placeholder="+33 6 12 34 56 78" />
-                      {errors.client_phone2 && <div className="form-error">{errors.client_phone2}</div>}
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">{t('clients.email', 'Email')} {t('common.optional', '(optional)')}</label>
-                      <input
-                        className={`input${errors.client_email ? ' input-error' : ''}`}
-                        disabled={clientFieldsLocked}
-                        type="email"
-                        value={form.client_email}
-                        onChange={(event) => setField('client_email', event.target.value)}
-                        placeholder={clientFieldsLocked ? t('clients.noExistingYet', 'Choose a client') : t('clients.emailPlaceholder', 'Enter the client email address')}
-                      />
-                      {errors.client_email && <div className="form-error">{errors.client_email}</div>}
-                    </div>
-                  </div>
-
-                  <div className="task-form-two-up">
-                    <div className="form-group">
-                      <label className="form-label">{t('tasks.broughtBy', 'Person Who Brought the Documents')} *</label>
-                      <input
-                        className={`input input-capitalize-first${errors.brought_by ? ' input-error' : ''}`}
-                        value={form.brought_by}
-                        onChange={(event) => setField('brought_by', event.target.value)}
-                        placeholder={t('tasks.broughtByPlaceholder', 'Name of the person who dropped off the documents')}
-                      />
-                      {errors.brought_by && <div className="form-error">{errors.brought_by}</div>}
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">{t('tasks.deadline')} {t('common.optional', '(optional)')}</label>
-                      <div className={`datetime-field${errors.deadline ? ' datetime-field-error' : ''}`}>
-                        <span className="datetime-field-icon" aria-hidden="true">🗓</span>
-                        <input
-                          className={`input datetime-input${errors.deadline ? ' input-error' : ''}`}
-                          type="date"
-                          min={minDeadlineDate}
-                          value={form.deadline}
-                          onChange={(event) => setField('deadline', event.target.value)}
-                        />
-                      </div>
-                      {errors.deadline && <div className="form-error">{errors.deadline}</div>}
-                    </div>
-                  </div>
-
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">{t('tasks.notes')}</label>
-                    <textarea
-                      className="input task-form-notes"
-                      rows={5}
-                      value={form.notes}
-                      onChange={(event) => setField('notes', event.target.value)}
-                      placeholder={t('tasks.notesPlaceholder', 'Special instructions, terminology, delivery details...')}
+              <div className="task-form-two-up">
+                <div className="form-group">
+                  <label className="form-label">{t('tasks.broughtBy', 'Person Who Brought the Documents')} *</label>
+                  <input
+                    className={`input input-capitalize-first${errors.brought_by ? ' input-error' : ''}`}
+                    value={form.brought_by}
+                    onChange={(event) => setField('brought_by', event.target.value)}
+                    placeholder={t('tasks.broughtByPlaceholder', 'Name of the person who dropped off the documents')}
+                  />
+                  {errors.brought_by && <div className="form-error">{errors.brought_by}</div>}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">{t('tasks.deadline')} {t('common.optional', '(optional)')}</label>
+                  <div className={`datetime-field${errors.deadline ? ' datetime-field-error' : ''}`}>
+                    <span className="datetime-field-icon" aria-hidden="true">🗓</span>
+                    <input
+                      className={`input datetime-input${errors.deadline ? ' input-error' : ''}`}
+                      type="date"
+                      min={minDeadlineDate}
+                      value={form.deadline}
+                      onChange={(event) => setField('deadline', event.target.value)}
                     />
                   </div>
+                  {errors.deadline && <div className="form-error">{errors.deadline}</div>}
+                </div>
+              </div>
 
-                  <div className="card" style={{ padding: 16, marginTop: 18, background: 'var(--bg-2)' }}>
-                    <div className="card-title" style={{ marginBottom: 6 }}>
-                      {t('tasks.recipientPrefillTitle', 'Document Pickup Prefill')}
-                    </div>
-                    <div className="card-subtitle" style={{ marginBottom: 14 }}>
-                      {t('tasks.recipientPrefillSubtitle', 'Save who should receive the translated documents so completion is filled automatically later.')}
-                    </div>
-                    <div style={{ display: 'grid', gap: 12 }}>
-                      <label className="form-label">{t('tasks.recipientType', 'Who collected the translated documents?')}</label>
-                      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          className={`btn ${form.completion_recipient_type === 'client' ? 'btn-primary' : 'btn-ghost'}`}
-                          onClick={() => setForm((current) => ({
-                            ...current,
-                            completion_recipient_type: 'client',
-                            completion_delivery_company_id: '',
-                          }))}
-                        >
-                          {t('tasks.recipientClient', 'Client')}
-                        </button>
-                        <button
-                          type="button"
-                          className={`btn ${form.completion_recipient_type === 'delivery_company' ? 'btn-primary' : 'btn-ghost'}`}
-                          onClick={() => setForm((current) => ({
-                            ...current,
-                            completion_recipient_type: 'delivery_company',
-                            completion_recipient_name: '',
-                          }))}
-                        >
-                          {t('tasks.recipientDeliveryCompany', 'Delivery Company')}
-                        </button>
-                        <button
-                          type="button"
-                          className={form.completion_recipient_type === 'email' ? 'btn btn-primary' : 'btn btn-ghost'}
-                          onClick={() => setForm((current) => ({
-                            ...current,
-                            completion_recipient_type: 'email',
-                            completion_recipient_name: '',
-                            completion_delivery_company_id: '',
-                          }))}
-                        >
-                          {t('tasks.recipientEmail', 'Email')}
-                        </button>
-                      </div>
+              <div className="form-group new-task-notes">
+                <label className="form-label">{t('tasks.notes')}</label>
+                <textarea
+                  className="input task-form-notes"
+                  rows={2}
+                  value={form.notes}
+                  onChange={(event) => setField('notes', event.target.value)}
+                  placeholder={t('tasks.notesPlaceholder', 'Special instructions, terminology, delivery details...')}
+                />
+              </div>
+            </section>
 
-                      {form.completion_recipient_type === 'client' ? (
-                        <div className="form-group" style={{ marginBottom: 0 }}>
-                          <label className="form-label">{t('tasks.recipientName', 'Collector Name')}</label>
-                          <input
-                            className="input input-capitalize-first"
-                            value={form.completion_recipient_name}
-                            onChange={(event) => setField('completion_recipient_name', event.target.value)}
-                            placeholder={form.client_name || t('tasks.recipientNamePlaceholder', 'Defaults to the client name')}
-                          />
-                          <div className="form-hint">
-                            {t('tasks.recipientNameDefaultHint', 'Leave blank to use the client name automatically when the task is completed.')}
-                          </div>
-                        </div>
-                      ) : form.completion_recipient_type === 'delivery_company' ? (
-                        <div className="form-group" style={{ marginBottom: 0 }}>
-                          <label className="form-label">{t('tasks.deliveryCompany', 'Delivery Company')}</label>
-                          <select
-                            className={'input' + (errors.completion_delivery_company_id ? ' input-error' : '')}
-                            value={form.completion_delivery_company_id}
-                            onChange={(event) => setField('completion_delivery_company_id', event.target.value)}
-                          >
-                            <option value="">{t('tasks.selectDeliveryCompany', 'Select a delivery company')}</option>
-                            {deliveryCompanies.map((company) => (
-                              <option key={company.id} value={company.id}>{capitalizeFirst(company.name)}</option>
-                            ))}
-                          </select>
-                          <div className="form-hint">
-                            {deliveryCompanies.length > 0
-                              ? t('tasks.recipientPrefillHint', 'You can still change this when the task is completed.')
-                              : t('parameters.noDeliveryCompanies', 'No delivery companies configured yet')}
-                          </div>
-                          {errors.completion_delivery_company_id && <div className="form-error">{errors.completion_delivery_company_id}</div>}
-                        </div>
-                      ) : (
-                        <div className="form-hint">
-                          {t('tasks.recipientEmailHint', 'Use this when translated documents will be sent by email and no original collection is expected.')}
-                        </div>
-                      )}
-                    </div>
+            <div className="new-task-details">
+              <section className="card new-task-languages-section">
+                <div className="card-header">
+                  <div>
+                    <div className="card-title">{t('tasks.translationPairs', 'Translation Pairs')}</div>
                   </div>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={addPair}>
+                    + {t('tasks.addPair', 'Add Pair')}
+                  </button>
                 </div>
 
-                <div className="card" style={{ padding: 18 }}>
-                  <div className="card-header" style={{ marginBottom: 14 }}>
-                    <div>
-                      <div className="card-title">{t('tasks.translationPairs', 'Translation Pairs')}</div>
-                      <div className="card-subtitle">{t('tasks.translationPairsSubtitle', 'Add every language combination required for this task')}</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {form.translation_pairs.map((pair, index) => (
+                    <div key={`${index}-${pair.source_language}-${pair.target_language}`} className="translation-pair-row">
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label">{t('tasks.sourceLanguage')} *</label>
+                        <select
+                          className="input"
+                          value={pair.source_language}
+                          onChange={(event) => updatePair(index, 'source_language', event.target.value)}
+                        >
+                          <option value="">{t('tasks.selectLanguage')}</option>
+                          {SUPPORTED_LANGUAGES.map((language) => (
+                            <option key={language} value={language}>{language}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="translation-pair-arrow">→</div>
+
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label">{t('tasks.targetLanguage')} *</label>
+                        <select
+                          className="input"
+                          value={pair.target_language}
+                          onChange={(event) => updatePair(index, 'target_language', event.target.value)}
+                        >
+                          <option value="">{t('tasks.selectLanguage')}</option>
+                          {SUPPORTED_LANGUAGES.map((language) => (
+                            <option key={language} value={language}>{language}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => removePair(index)}
+                        disabled={form.translation_pairs.length === 1}
+                      >
+                        ✕
+                      </button>
                     </div>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={addPair}>
-                      + {t('tasks.addPair', 'Add Pair')}
+                  ))}
+                </div>
+                {errors.translation_pairs && <div className="form-error" style={{ marginTop: 10 }}>{errors.translation_pairs}</div>}
+              </section>
+              <section className="card new-task-pricing-section">
+                <div className="card-title">{t('tasks.pricing', 'Pricing')}</div>
+                <div className="new-task-price-fields">
+                  <div className="form-group">
+                    <label className="form-label">{t('tasks.translationFee')} ({currency}) *</label>
+                    <input
+                      className={`input${errors.total_price ? ' input-error' : ''}`}
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={form.total_price}
+                      onChange={(event) => setField('total_price', event.target.value)}
+                    />
+                    {errors.total_price && <div className="form-error">{errors.total_price}</div>}
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="new-document-count" title={t('tasks.documentCountHint')}>{t('tasks.documentCount')} *</label>
+                    <input id="new-document-count" className="input" type="number" min="1" step="1" value={form.document_count}
+                      onChange={e => setField('document_count', e.target.value)} />
+                    {errors.document_count && <div className="form-error">{errors.document_count}</div>}
+                  </div>
+                  {form.completion_recipient_type === 'delivery_company' && (
+                    <div className="form-group">
+                      <label className="form-label" htmlFor="new-delivery-fee">{t('tasks.deliveryFee')} ({currency})</label>
+                      <input id="new-delivery-fee" className="input" type="number" min="0" step="1" value={form.delivery_fee}
+                        onChange={e => setField('delivery_fee', e.target.value)} />
+                      <div className="form-hint">{t('tasks.deliveryFeeHint')}</div>
+                      {errors.delivery_fee && <div className="form-error">{errors.delivery_fee}</div>}
+                    </div>
+                  )}
+                </div>
+              </section>
+              <section className="card new-task-pickup-section">
+                <div className="card-title">
+                  {t('tasks.recipientPrefillTitle', 'Document Pickup Prefill')}
+                </div>
+                <div className="new-task-pickup-fields">
+                  <div className="new-task-pickup-options">
+                    <button
+                      type="button"
+                      className={`btn ${form.completion_recipient_type === 'client' ? 'btn-primary' : 'btn-ghost'}`}
+                      onClick={() => setForm((current) => ({
+                        ...current,
+                        completion_recipient_type: 'client',
+                        completion_delivery_company_id: '',
+                      }))}
+                    >
+                      {t('tasks.recipientClient', 'Client')}
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn ${form.completion_recipient_type === 'delivery_company' ? 'btn-primary' : 'btn-ghost'}`}
+                      onClick={() => setForm((current) => ({
+                        ...current,
+                        completion_recipient_type: 'delivery_company',
+                        completion_recipient_name: '',
+                      }))}
+                    >
+                      {t('tasks.recipientDeliveryCompany', 'Delivery Company')}
+                    </button>
+                    <button
+                      type="button"
+                      className={form.completion_recipient_type === 'email' ? 'btn btn-primary' : 'btn btn-ghost'}
+                      onClick={() => setForm((current) => ({
+                        ...current,
+                        completion_recipient_type: 'email',
+                        completion_recipient_name: '',
+                        completion_delivery_company_id: '',
+                      }))}
+                    >
+                      {t('tasks.recipientEmail', 'Email')}
                     </button>
                   </div>
 
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    {form.translation_pairs.map((pair, index) => (
-                      <div key={`${index}-${pair.source_language}-${pair.target_language}`} className="translation-pair-row">
-                        <div className="form-group" style={{ margin: 0 }}>
-                          <label className="form-label">{t('tasks.sourceLanguage')} *</label>
-                          <select
-                            className="input"
-                            value={pair.source_language}
-                            onChange={(event) => updatePair(index, 'source_language', event.target.value)}
-                          >
-                            <option value="">{t('tasks.selectLanguage')}</option>
-                            {SUPPORTED_LANGUAGES.map((language) => (
-                              <option key={language} value={language}>{language}</option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div className="translation-pair-arrow">→</div>
-
-                        <div className="form-group" style={{ margin: 0 }}>
-                          <label className="form-label">{t('tasks.targetLanguage')} *</label>
-                          <select
-                            className="input"
-                            value={pair.target_language}
-                            onChange={(event) => updatePair(index, 'target_language', event.target.value)}
-                          >
-                            <option value="">{t('tasks.selectLanguage')}</option>
-                            {SUPPORTED_LANGUAGES.map((language) => (
-                              <option key={language} value={language}>{language}</option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => removePair(index)}
-                          disabled={form.translation_pairs.length === 1}
-                        >
-                          ✕
-                        </button>
+                  {form.completion_recipient_type === 'client' ? (
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label">{t('tasks.recipientName', 'Collector Name')}</label>
+                      <input
+                        className="input input-capitalize-first"
+                        value={form.completion_recipient_name}
+                        onChange={(event) => setField('completion_recipient_name', event.target.value)}
+                        placeholder={form.client_name || t('tasks.recipientNamePlaceholder', 'Defaults to the client name')}
+                      />
+                      <div className="form-hint">
+                        {t('tasks.recipientNameDefaultHint', 'Leave blank to use the client name automatically when the task is completed.')}
                       </div>
-                    ))}
-                  </div>
-                  {errors.translation_pairs && <div className="form-error" style={{ marginTop: 10 }}>{errors.translation_pairs}</div>}
+                    </div>
+                  ) : form.completion_recipient_type === 'delivery_company' ? (
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label">{t('tasks.deliveryCompany', 'Delivery Company')}</label>
+                      <select
+                        className={'input' + (errors.completion_delivery_company_id ? ' input-error' : '')}
+                        value={form.completion_delivery_company_id}
+                        onChange={(event) => setField('completion_delivery_company_id', event.target.value)}
+                      >
+                        <option value="">{t('tasks.selectDeliveryCompany', 'Select a delivery company')}</option>
+                        {deliveryCompanies.map((company) => (
+                          <option key={company.id} value={company.id}>{capitalizeFirst(company.name)}</option>
+                        ))}
+                      </select>
+                      <div className="form-hint">
+                        {deliveryCompanies.length > 0
+                          ? t('tasks.recipientPrefillHint', 'You can still change this when the task is completed.')
+                          : t('parameters.noDeliveryCompanies', 'No delivery companies configured yet')}
+                      </div>
+                      {errors.completion_delivery_company_id && <div className="form-error">{errors.completion_delivery_company_id}</div>}
+                    </div>
+                  ) : (
+                    <div className="form-hint">
+                      {t('tasks.recipientEmailHint', 'Use this when translated documents will be sent by email and no original collection is expected.')}
+                    </div>
+                  )}
                 </div>
+              </section>
+            </div>
 
-                <div className="card">
-                  <label className="form-label" htmlFor="new-document-count">{t('tasks.documentCount')} *</label>
-                  <input id="new-document-count" className="input" type="number" min="1" step="1" value={form.document_count}
-                    onChange={e => setField('document_count', e.target.value)} />
-                  <div className="form-hint">{t('tasks.documentCountHint')}</div>
-                  {errors.document_count && <div className="form-error">{errors.document_count}</div>}
-                </div>
-
+            <details className="card new-task-uploads" open={uploadsOpen}
+              onToggle={(event) => setUploadsOpen(event.currentTarget.open)}>
+              <summary>
+                <span>{t('tasks.uploadFilesOptional', 'Upload Documents (Optional)')}</span>
+                {attachedDocumentCount > 0 && <span className="badge">{attachedDocumentCount} {t('tasks.files')}</span>}
+              </summary>
+              <div className="new-task-upload-content">
                 <DocumentEntriesField
+                  embedded
                   title={t('tasks.uploadFilesOptional', 'Upload Documents (Optional)')}
                   subtitle={t('tasks.documentEntriesOptionalSubtitle', 'You can leave this empty for now and add the originals later from the task details screen.')}
                   entries={documentEntries}
@@ -710,72 +692,23 @@ export default function NewTaskPage() {
                   addLabel={t('tasks.addDocumentRow', 'Add another document')}
                 />
               </div>
+            </details>
+          </div>
 
-              <div className="task-form-sidebar">
-                <div className="card" style={{ padding: 18 }}>
-                  <div className="card-title" style={{ marginBottom: 14 }}>{t('tasks.pricing', 'Pricing')}</div>
-                  <div className="form-group">
-                    <label className="form-label">{t('tasks.translationFee')} ({currency}) *</label>
-                    <input
-                      className={`input${errors.total_price ? ' input-error' : ''}`}
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={form.total_price}
-                      onChange={(event) => setField('total_price', event.target.value)}
-                    />
-                    {errors.total_price && <div className="form-error">{errors.total_price}</div>}
-                  </div>
-
-                  {form.completion_recipient_type === 'delivery_company' && (
-                    <div className="form-group">
-                      <label className="form-label" htmlFor="new-delivery-fee">{t('tasks.deliveryFee')} ({currency})</label>
-                      <input id="new-delivery-fee" className="input" type="number" min="0" step="1" value={form.delivery_fee}
-                        onChange={e => setField('delivery_fee', e.target.value)} />
-                      <div className="form-hint">{t('tasks.deliveryFeeHint')}</div>
-                      {errors.delivery_fee && <div className="form-error">{errors.delivery_fee}</div>}
-                    </div>
-                  )}
-                  <div className="data-panel" style={{ marginTop: 16 }}>
-                    <div className="hero-meta-label">{t('tasks.totalPrice')}</div>
-                    <div className="hero-meta-value">{totalPrice.toLocaleString()} {currency}</div>
-                  </div>
-                </div>
-
-                <div className="card" style={{ padding: 18 }}>
-                  <div className="card-title" style={{ marginBottom: 14 }}>{t('tasks.readyToCreate')}</div>
-                  <div className="card-subtitle" style={{ marginBottom: 16 }}>{t('tasks.readyToCreateSubtitle')}</div>
-
-                  <div style={{ display: 'grid', gap: 10 }}>
-                    <div className="data-panel">
-                      <div className="hero-meta-label">{t('nav.clients', 'Clients')}</div>
-                      <div className="hero-meta-value" style={{ fontSize: 16 }}>{capitalizeFirst(form.client_name) || '—'}</div>
-                    </div>
-                    <div className="data-panel">
-                      <div className="hero-meta-label">{t('tasks.translationPairs', 'Translation Pairs')}</div>
-                      <div className="hero-meta-value" style={{ fontSize: 16 }}>
-                        {summarizeTranslationPairs(form.translation_pairs) || '—'}
-                      </div>
-                    </div>
-                    <div className="data-panel">
-                      <div className="hero-meta-label">{t('tasks.files')}</div>
-                      <div className="hero-meta-value" style={{ fontSize: 16 }}>{attachedDocumentCount}</div>
-                    </div>
-                  </div>
-
-                  <button
-                    className="btn btn-primary"
-                    type="submit"
-                    disabled={loading}
-                    style={{ width: '100%', justifyContent: 'center', marginTop: 18 }}
-                  >
-                    {loading ? t('common.saving') : t('tasks.createTask')}
-                  </button>
-                </div>
-              </div>
+          <div className="new-task-footer">
+            <div className="new-task-total">
+              <span className="form-label">{t('tasks.totalPrice')}</span>
+              <strong>{totalPrice.toLocaleString()} {currency}</strong>
             </div>
-          </form>
-        </div>
+            <div className="new-task-summary">
+              <strong>{capitalizeFirst(form.client_name) || t('clients.noExistingYet', 'Choose a client')}</strong>
+              <span>{summarizeTranslationPairs(form.translation_pairs) || '—'}</span>
+            </div>
+            <button className="btn btn-primary" type="submit" disabled={loading}>
+              {loading ? t('common.saving') : t('tasks.createTask')}
+            </button>
+          </div>
+        </form>
       </div>
     </>
   );

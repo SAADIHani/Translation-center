@@ -305,6 +305,7 @@
     "empty": "Aucune tâche dans la file de révision"
   },
   "dashboard": {
+    "viewAllTasks": "Voir toutes les tâches",
     "title": "Tableau de bord",
     "heroKicker": "Tradexa",
     "heroTitle": "Suivez chaque etape des dossiers dans une seule vue.",
@@ -565,6 +566,7 @@
     }
   },
   "parameters": {
+    "documentCatalogSearch": "Rechercher un document ou une catégorie…",
     "title": "Paramètres",
     "subtitle": "Configurez la connexion de cette installation au serveur central et gérez l'activation locale.",
     "serverTitle": "Connexion serveur",

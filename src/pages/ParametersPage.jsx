@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
 import { useSocket } from '../context/SocketContext';
@@ -10,6 +10,7 @@ import PasswordInput from '../components/PasswordInput';
 import { buildDocumentTypeGroups } from '../utils/documentTypes';
 import { clearPreferredScanner, getPreferredScanner, setPreferredScanner as persistPreferredScanner } from '../utils/scannerConfig';
 import { capitalizeFirst } from '../utils/textFormat';
+import { normalizeSearch } from '../utils/taskSearch';
 
 export default function ParametersPage() {
   const { t } = useTranslation();
@@ -46,8 +47,12 @@ export default function ParametersPage() {
   const [deliveryBusy, setDeliveryBusy] = useState(false);
   const [showDeliveryCompaniesModal, setShowDeliveryCompaniesModal] = useState(false);
   const [showDocumentCatalogModal, setShowDocumentCatalogModal] = useState(false);
+  const [expandedDocumentCategory, setExpandedDocumentCategory] = useState('');
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const documentNameInputRef = useRef(null);
   const [showServerConfigModal, setShowServerConfigModal] = useState(false);
   const [showSystemModal, setShowSystemModal] = useState(false);
+  const [showActivationModal, setShowActivationModal] = useState(false);
   const [scanners, setScanners] = useState([]);
   const [scannersLoading, setScannersLoading] = useState(false);
   const [scannerError, setScannerError] = useState('');
@@ -61,6 +66,21 @@ export default function ParametersPage() {
     () => buildDocumentTypeGroups(documentCatalog),
     [documentCatalog],
   );
+  const catalogQuery = normalizeSearch(catalogSearch);
+  const visibleCatalogGroups = useMemo(() => documentCatalog.categories.map((category) => {
+    const allItems = documentTypesByCategory.get(category.key) || [];
+    const items = catalogQuery
+      ? allItems.filter((item) => normalizeSearch(`${category.label} ${item.name}`).includes(catalogQuery))
+      : allItems;
+    return { ...category, items, total: allItems.length };
+  }).filter((category) => !catalogQuery || category.items.length > 0 || normalizeSearch(category.label).includes(catalogQuery)), [documentCatalog.categories, documentTypesByCategory, catalogQuery]);
+
+  useEffect(() => {
+    if (!catalogQuery) return;
+    setExpandedDocumentCategory((current) => visibleCatalogGroups.some((category) => category.key === current)
+      ? current : visibleCatalogGroups[0]?.key || '');
+  }, [catalogQuery, visibleCatalogGroups]);
+
   const canEditServerConfig = !window.electronAPI || clientInstallMode;
   const canListScanners = Boolean(window.electronAPI?.listScanners);
   const showActivationCard = activationLoaded && !activationInfo.isActivated;
@@ -373,6 +393,7 @@ export default function ParametersPage() {
       }
       setActivationKey('');
       await loadActivationInfo();
+      setShowActivationModal(false);
       addToast(t('parameters.activationSuccess'), 'success');
     } catch {
       addToast(t('parameters.activationFailed'), 'error');
@@ -456,6 +477,8 @@ export default function ParametersPage() {
         });
         addToast(t('parameters.documentTypeCreated', 'Document added'), 'success');
       }
+      setExpandedDocumentCategory(documentTypeCategoryKey);
+      setCatalogSearch('');
       setDocumentTypeName('');
       setEditingDocumentTypeId(null);
       await loadDocumentTypes();
@@ -488,6 +511,8 @@ export default function ParametersPage() {
 
   function closeDocumentCatalogModal() {
     setShowDocumentCatalogModal(false);
+    setExpandedDocumentCategory('');
+    setCatalogSearch('');
     setEditingDocumentTypeId(null);
     setDocumentTypeName('');
   }
@@ -525,9 +550,6 @@ export default function ParametersPage() {
   const databaseSizeLabel = diag?.files?.database?.exists
     ? `${(diag.files.database.size / 1024 / 1024).toFixed(2)} MB`
     : t('parameters.missing');
-  const diagnosticsCountLabel = diag
-    ? `${diag.counts?.users || 0} users · ${diag.counts?.tasks || 0} tasks`
-    : t('parameters.systemPending', 'Open to review');
 
   return (
     <>
@@ -538,241 +560,156 @@ export default function ParametersPage() {
             {t('parameters.settingsPageSubtitle', 'Personalize the workspace and open technical tools only when needed.')}
           </p>
         </div>
+        <span className={`badge ${activationInfo.isActivated ? 'badge-validated' : 'badge-advance_paid'}`}>{activationSummary}</span>
       </div>
 
-      <div className="page-body">
-        <div className="hero-strip parameters-hero-strip">
-          <div className="card hero-panel parameters-hero-main">
-            <span className="hero-kicker">{t('parameters.settingsKicker', 'Settings dashboard')}</span>
-            <div className="hero-title">{t('parameters.settingsHeadline', 'A cleaner control center for your workspace')}</div>
-            <p className="hero-text">
-              {t(
-                'parameters.settingsLead',
-                'Keep everyday preferences close, and open technical tools in focused modals only when you need them.'
-              )}
-            </p>
-
-            <div className="hero-meta">
-              <div className="hero-meta-item">
-                <div className="hero-meta-label">{t('parameters.languageTitle')}</div>
-                <div className="hero-meta-value">{activeLanguageLabel}</div>
-              </div>
-              <div className="hero-meta-item">
-                <div className="hero-meta-label">{t('parameters.themeTitle', 'Theme')}</div>
-                <div className="hero-meta-value">{activeThemeLabel}</div>
-              </div>
-              <div className="hero-meta-item">
-                <div className="hero-meta-label">{t('parameters.serverTitle')}</div>
-                <div className="hero-meta-value">{connectionModeLabel}</div>
-              </div>
-              <div className="hero-meta-item">
-                <div className="hero-meta-label">{t('parameters.activationTitle')}</div>
-                <div className="hero-meta-value">{activationSummary}</div>
-              </div>
-            </div>
+      <div className="page-body parameters-page">
+        <div className="card settings-preferences-card">
+          <div className="card-header">
+            <div className="card-title">{t('parameters.workspaceExperienceTitle', 'Workspace experience')}</div>
           </div>
-
-          <div className="card hero-panel parameters-hero-side">
-            <div className="parameters-overview-head">
-              <strong>{t('parameters.quickOverviewTitle', 'Quick overview')}</strong>
-              <span>{t('parameters.quickOverviewSubtitle', 'The busiest actions are grouped into simple launchers.')}</span>
-            </div>
-
-            <div className="parameters-overview-list">
-              <div className="parameters-overview-item">
-                <span>{t('parameters.pwTitle')}</span>
-                <strong>{t('parameters.quickOverviewSecurity', 'Secure modal')}</strong>
-                <p>{t('parameters.quickOverviewSecurityHint', 'Update your sign-in password without cluttering the main page.')}</p>
+          <div className="settings-preferences-grid">
+            <section className="settings-choice-panel settings-language-panel" title={t('parameters.languageHint')}>
+              <div className="settings-choice-head">
+                <strong>{t('parameters.languageTitle')}</strong>
+                <span className="form-hint">{activeLanguageLabel}</span>
               </div>
-
-              <div className="parameters-overview-item">
-                <span>{t('parameters.documentCatalogTitle', 'Document Catalog')}</span>
-                <strong>{documentCatalogEntriesLabel}</strong>
-                <p>{t('parameters.quickOverviewCatalogHint', 'Manage shared task document names from one focused workspace.')}</p>
+              <div className="settings-choice-row">
+                {['en', 'fr', 'ar'].map((lang) => {
+                  const active = preferredLanguage === lang;
+                  return (
+                    <button
+                      key={lang}
+                      type="button"
+                      className={`btn btn-sm ${active ? 'btn-primary' : 'btn-ghost'}`}
+                      aria-pressed={active}
+                      style={{ justifyContent: 'center' }}
+                      onClick={() => {
+                        if (updateLanguage) updateLanguage(lang);
+                        else {
+                          i18n.changeLanguage(lang);
+                          try { localStorage.setItem('tc_lang', lang); } catch {}
+                        }
+                      }}
+                    >
+                      {t(`parameters.lang_${lang}`)}
+                    </button>
+                  );
+                })}
               </div>
-
-              <div className="parameters-overview-item">
-                <span>{t('parameters.systemTitle')}</span>
-                <strong>{isStrictAdmin ? diagnosticsCountLabel : t('common.details')}</strong>
-                <p>
-                  {isStrictAdmin
-                    ? t('parameters.quickOverviewAdminHint', 'Backups, restore, and diagnostics stay available without taking over the page.')
-                    : t('parameters.quickOverviewGeneralHint', 'The layout keeps advanced details tucked away until they are needed.')}
-                </p>
+            </section>
+            <section className="settings-choice-panel settings-theme-panel" title={t('parameters.themeHint')}>
+              <div className="settings-choice-head">
+                <strong>{t('parameters.themeTitle', 'Theme')}</strong>
+                <span className="form-hint">{activeThemeLabel}</span>
               </div>
-            </div>
+              <div className="settings-choice-row">
+                {['light', 'dark'].map((theme) => {
+                  const active = preferredTheme === theme;
+                  return (
+                    <button
+                      key={theme}
+                      type="button"
+                      className={`btn btn-sm ${active ? 'btn-primary' : 'btn-ghost'}`}
+                      aria-pressed={active}
+                      style={{ justifyContent: 'center' }}
+                      onClick={() => updateTheme(theme)}
+                    >
+                      {theme === 'light' ? t('parameters.themeLight', 'Light') : t('parameters.themeDark', 'Dark')}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
           </div>
         </div>
 
-        <div className="parameters-grid">
-          <div className="card parameters-card parameters-card-span">
-            <div className="card-header">
-              <div>
-                <div className="card-title">{t('parameters.workspaceExperienceTitle', 'Workspace experience')}</div>
-                <div className="card-subtitle">{t('parameters.workspaceExperienceSubtitle', 'Choose how the app looks and reads for you every time you sign in.')}</div>
+        <div className="settings-tools-grid">
+          <div className="card settings-tool-card settings-account-card">
+            <div className="card-title">{t('parameters.accountConnectionTitle', 'Account and connection')}</div>
+            <p className="card-subtitle">{t('parameters.accountConnectionSubtitle', 'Keep your access secure and control where this app connects.')}</p>
+            <div className="settings-account-actions">
+              <div className="settings-account-row settings-password-row">
+                <button className="btn btn-ghost btn-sm" type="button" title={t('parameters.pwHint')} onClick={() => setShowPasswordModal(true)}>{t('parameters.pwChangeBtn')}</button>
               </div>
-            </div>
-
-            <div className="settings-preferences-grid">
-              <section className="settings-choice-panel">
-                <div className="settings-choice-head">
-                  <span className="settings-action-kicker">{t('parameters.languageTitle')}</span>
-                  <strong>{activeLanguageLabel}</strong>
-                  <p>{t('parameters.languageHint')}</p>
-                </div>
-
-                <div className="settings-choice-row">
-                  {['en', 'fr', 'ar'].map((lang) => {
-                    const active = preferredLanguage === lang;
-                    return (
-                      <button
-                        key={lang}
-                        type="button"
-                        className={`btn ${active ? 'btn-primary' : 'btn-ghost'}`}
-                        style={{ minWidth: 96, justifyContent: 'center' }}
-                        onClick={() => {
-                          if (updateLanguage) updateLanguage(lang);
-                          else {
-                            i18n.changeLanguage(lang);
-                            try { localStorage.setItem('tc_lang', lang); } catch {}
-                          }
-                        }}
-                      >
-                        {t(`parameters.lang_${lang}`)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              <section className="settings-choice-panel">
-                <div className="settings-choice-head">
-                  <span className="settings-action-kicker">{t('parameters.themeTitle', 'Theme')}</span>
-                  <strong>{activeThemeLabel}</strong>
-                  <p>{t('parameters.themeHint', 'Your selection is restored automatically the next time you open the app.')}</p>
-                </div>
-
-                <div className="settings-choice-row">
-                  {['light', 'dark'].map((theme) => {
-                    const active = preferredTheme === theme;
-                    return (
-                      <button
-                        key={theme}
-                        type="button"
-                        className={`btn ${active ? 'btn-primary' : 'btn-ghost'}`}
-                        style={{ minWidth: 120, justifyContent: 'center' }}
-                        onClick={() => updateTheme(theme)}
-                      >
-                        {theme === 'light' ? t('parameters.themeLight', 'Light') : t('parameters.themeDark', 'Dark')}
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            </div>
-          </div>
-
-          <div className="card parameters-card">
-            <div className="card-header">
-              <div>
-                <div className="card-title">{t('parameters.accountConnectionTitle', 'Account and connection')}</div>
-                <div className="card-subtitle">{t('parameters.accountConnectionSubtitle', 'Keep your access secure and control where this app connects.')}</div>
-              </div>
-            </div>
-
-            <div className="settings-launcher-stack">
-              <div className="settings-action-card settings-action-card-compact">
-                <div className="settings-action-copy">
-                  <span className="settings-action-kicker">{t('parameters.pwTitle')}</span>
-                  <strong>{t('parameters.pwChangeBtn')}</strong>
-                  <p>{t('parameters.pwSubtitle')}</p>
-                </div>
-
-                <div className="settings-action-side">
-                  <div className="settings-action-note">
-                    <span>{t('parameters.pwNew')}</span>
-                    <strong>6+</strong>
-                  </div>
-                  <button
-                    className="btn btn-primary"
-                    type="button"
-                    onClick={() => setShowPasswordModal(true)}
-                  >
-                    {t('parameters.pwChangeBtn')}
-                  </button>
-                </div>
-              </div>
-
-              <div className="settings-action-card settings-action-card-compact">
-                <div className="settings-action-copy">
-                  <span className="settings-action-kicker">{t('parameters.serverTitle')}</span>
-                  <strong>{connectionModeLabel}</strong>
-                  <p>{resolvedServerUrl}</p>
-                </div>
-
-                <div className="settings-action-side">
-                  <div className="settings-action-note">
-                    <span>{t('parameters.serverUrl')}</span>
-                    <strong>{resolvedServerUrl.replace(/^https?:\/\//, '')}</strong>
-                  </div>
-                  <button
-                    className="btn btn-primary"
-                    type="button"
-                    onClick={() => setShowServerConfigModal(true)}
-                  >
-                    {t('parameters.openServerSettings', 'Open server settings')}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="card parameters-card">
-            <div className="card-header">
-              <div>
-                <div className="card-title">{t('parameters.scannerTitle', 'Scanner')}</div>
-                <div className="card-subtitle">{t('parameters.scannerSubtitle', 'Choose which connected scanner should be used when task files are scanned directly from the app.')}</div>
-              </div>
-              <button
-                className="btn btn-primary"
-                type="button"
-                onClick={openScannerConfigModal}
-              >
-                {t('parameters.openScannerSettings', 'Open scanner settings')}
-              </button>
-            </div>
-
-            <div className="settings-action-card settings-action-card-compact">
-              <div className="settings-action-copy">
-                <span className="settings-action-kicker">{t('parameters.scannerTitle', 'Scanner')}</span>
-                <strong>{preferredScannerLabel}</strong>
-                <p>{t('parameters.scannerHint', 'This selection is used when you choose "scan from printer" while adding or updating task files.')}</p>
-              </div>
-
-              <div className="settings-action-side">
-                <div className="settings-action-note">
-                  <span>{t('parameters.selectedScanner', 'Selected scanner')}</span>
-                  <strong style={{ fontSize: 16, lineHeight: 1.4 }}>{preferredScanner?.name || t('parameters.noScannerSelectedShort', 'Not set')}</strong>
-                </div>
-                <div className="settings-action-note">
-                  <span>{t('parameters.scannerMode', 'Capture')}</span>
-                  <strong>{scannerStatusLabel}</strong>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {showActivationCard ? (
-            <div className="card parameters-card">
-              <div className="card-header">
+              <div className="settings-account-row settings-server-row">
                 <div>
-                  <div className="card-title">{t('parameters.activationTitle')}</div>
-                  <div className="card-subtitle">{clientInstallMode ? t('parameters.activationServerManaged') : t('parameters.activationSubtitle')}</div>
+                  <strong>{t('parameters.serverTitle')}</strong>
+                  <span className="form-hint">{connectionModeLabel} · {resolvedServerUrl}</span>
                 </div>
-                <span className={`badge ${activationInfo.isActivated ? 'badge-validated' : 'badge-returned'}`}>
-                  {activationInfo.isActivated ? t('parameters.activated') : t('parameters.notActivated')}
-                </span>
+                <button className="btn btn-ghost btn-sm" type="button" onClick={() => setShowServerConfigModal(true)}>{t('parameters.openServerSettings', 'Open server settings')}</button>
               </div>
+            </div>
+          </div>
+
+          <SettingsToolCard className="settings-scanner-card" title={t('parameters.scannerTitle', 'Scanner')}
+            description={t('parameters.scannerSubtitle', 'Choose which connected scanner should be used when task files are scanned directly from the app.')}
+            actionLabel={t('parameters.openScannerSettings', 'Open scanner settings')} onOpen={openScannerConfigModal}>
+            <div className="settings-tool-meta">
+              <span>{t('parameters.selectedScanner', 'Selected scanner')}</span>
+              <strong>{preferredScannerLabel}</strong>
+              <span className="badge badge-assigned">{scannerStatusLabel}</span>
+            </div>
+          </SettingsToolCard>
+
+          <SettingsToolCard className="settings-catalog-card" title={t('parameters.documentCatalogTitle', 'Document Catalog')}
+            description={t('parameters.documentCatalogSubtitle', 'Editable by everyone. These names are used when adding original documents to a task.')}
+            actionLabel={t('parameters.openDocumentCatalog', 'Open catalog')} onOpen={() => setShowDocumentCatalogModal(true)}>
+            <div className="settings-tool-meta">
+              <span>{t('parameters.documentCatalogCategories', 'Categories')}: <strong>{documentCatalog.categories.length}</strong></span>
+              <strong>{documentCatalogEntriesLabel}</strong>
+            </div>
+          </SettingsToolCard>
+
+          {isStrictAdmin && (
+            <SettingsToolCard className="settings-delivery-card" title={t('parameters.deliveryCompaniesTitle', 'Delivery Companies')}
+              description={t('parameters.deliveryCompaniesSubtitle', 'Manage the companies used during completed-task delivery.')}
+              actionLabel={t('common.manage', 'Manage')} onOpen={() => setShowDeliveryCompaniesModal(true)}>
+              <div className="settings-tool-meta">
+                <span>{t('parameters.deliveryCompaniesCount', 'Companies')}: <strong>{deliveryCompanies.length}</strong></span>
+                <span className="badge badge-assigned">{deliveryCompanies.length > 0 ? t('common.ready', 'Ready') : t('common.add', 'Add')}</span>
+              </div>
+            </SettingsToolCard>
+          )}
+
+          {isStrictAdmin && (
+            <SettingsToolCard className="settings-system-card" title={t('parameters.systemTitle')}
+              description={t('parameters.systemSectionSubtitle', 'Admin-only maintenance, backup, and diagnostics in one focused workspace.')}
+              actionLabel={t('parameters.openSystemTools', 'Open system tools')}
+              onOpen={() => { setShowSystemModal(true); if (!diag && !diagLoading) loadDiagnostics(); }}>
+              <div className="settings-tool-meta">
+                <span>{t('parameters.dbSize')}: <strong>{databaseSizeLabel}</strong></span>
+                <span className="badge badge-assigned">{diagLoading ? t('common.loading') : t('common.ready', 'Ready')}</span>
+              </div>
+            </SettingsToolCard>
+          )}
+          {showActivationCard && (
+            <SettingsToolCard className="settings-activation-launcher" title={t('parameters.activationTitle')}
+              description={clientInstallMode ? t('parameters.activationServerManaged') : activationSummary}
+              actionLabel={clientInstallMode ? t('common.details') : t('parameters.activate')}
+              onOpen={() => setShowActivationModal(true)}>
+              <div className="settings-tool-meta">
+                <span>{t('parameters.deviceId')}</span>
+                <strong>{activationInfo.machineId || '—'}</strong>
+              </div>
+            </SettingsToolCard>
+          )}
+
+        </div>
+      </div>
+
+      {showActivationModal && showActivationCard && (
+        <div className="modal-overlay" onClick={() => setShowActivationModal(false)}>
+          <div className="modal" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <div className="modal-title">{t('parameters.activationTitle')}</div>
+                <div className="card-subtitle">{clientInstallMode ? t('parameters.activationServerManaged') : t('parameters.activationSubtitle')}</div>
+              </div>
+              <button className="modal-close" type="button" onClick={() => setShowActivationModal(false)}>✕</button>
+            </div>
+            <div className="modal-body settings-activation-card">
+
 
               {!activationInfo.isActivated && (
                 <div className="parameters-trial-banner">
@@ -833,121 +770,12 @@ export default function ParametersPage() {
                 </>
               )}
             </div>
-          ) : null}
-
-          <div className="card parameters-card">
-            <div className="card-header">
-              <div>
-                <div className="card-title">{t('parameters.documentCatalogTitle', 'Document Catalog')}</div>
-                <div className="card-subtitle">{t('parameters.documentCatalogSubtitle', 'Editable by everyone. These names are used when adding original documents to a task.')}</div>
-              </div>
-              <button
-                className="btn btn-primary"
-                type="button"
-                onClick={() => setShowDocumentCatalogModal(true)}
-              >
-                {t('parameters.openDocumentCatalog', 'Open catalog')}
-              </button>
-            </div>
-
-            <div className="catalog-launch-card">
-              <div className="catalog-launch-copy">
-                <span className="catalog-launch-kicker">{t('parameters.documentCatalogReady', 'Ready to manage')}</span>
-                <strong>{t('parameters.documentCatalogModalTitle', 'Document Catalog')}</strong>
-                <p>{t('parameters.documentCatalogModalSubtitle', 'Add, rename, and clean up the document names used across tasks from one focused workspace.')}</p>
-              </div>
-
-              <div className="catalog-launch-stats">
-                <div className="catalog-launch-stat">
-                  <span>{t('parameters.documentCatalogCategories', 'Categories')}</span>
-                  <strong>{documentCatalog.categories.length}</strong>
-                </div>
-                <div className="catalog-launch-stat">
-                  <span>{t('parameters.documentCatalogEntries', 'Documents')}</span>
-                  <strong>{documentCatalog.items.length}</strong>
-                </div>
-              </div>
+            <div className="modal-footer">
+              <button className="btn btn-ghost" type="button" onClick={() => setShowActivationModal(false)}>{t('common.close')}</button>
             </div>
           </div>
-
-          {isStrictAdmin && (
-            <div className="card parameters-card">
-              <div className="card-header">
-                <div>
-                  <div className="card-title">{t('parameters.deliveryCompaniesTitle', 'Delivery Companies')}</div>
-                  <div className="card-subtitle">{t('parameters.deliveryCompaniesSubtitle', 'Manage the companies used during completed-task delivery.')}</div>
-                </div>
-                <button
-                  className="btn btn-primary"
-                  type="button"
-                  onClick={() => setShowDeliveryCompaniesModal(true)}
-                >
-                  {t('common.manage', 'Manage')}
-                </button>
-              </div>
-
-              <div className="settings-action-card">
-                <div className="settings-action-copy">
-                  <span className="settings-action-kicker">{t('parameters.deliveryCompaniesTitle', 'Delivery Companies')}</span>
-                  <strong>{t('parameters.deliveryCompanyName', 'Company name')}</strong>
-                  <p>{t('parameters.deliveryCompaniesSubtitle', 'Manage the companies used during completed-task delivery.')}</p>
-                </div>
-
-                <div className="settings-action-side">
-                  <div className="settings-action-note">
-                    <span>{t('parameters.deliveryCompaniesCount', 'Companies')}</span>
-                    <strong>{deliveryCompanies.length}</strong>
-                  </div>
-                  <div className="settings-action-note">
-                    <span>{t('parameters.deliveryCompaniesState', 'Status')}</span>
-                    <strong>{deliveryCompanies.length > 0 ? t('common.ready', 'Ready') : t('common.add', 'Add')}</strong>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {isStrictAdmin && (
-            <div className="card parameters-card">
-              <div className="card-header">
-                <div>
-                  <div className="card-title">{t('parameters.systemTitle')}</div>
-                  <div className="card-subtitle">{t('parameters.systemSectionSubtitle', 'Admin-only maintenance, backup, and diagnostics in one focused workspace.')}</div>
-                </div>
-                <button
-                  className="btn btn-primary"
-                  type="button"
-                  onClick={() => {
-                    setShowSystemModal(true);
-                    if (!diag && !diagLoading) loadDiagnostics();
-                  }}
-                >
-                  {t('parameters.openSystemTools', 'Open system tools')}
-                </button>
-              </div>
-
-              <div className="settings-action-card settings-action-card-compact">
-                <div className="settings-action-copy">
-                  <span className="settings-action-kicker">{t('parameters.systemTitle')}</span>
-                  <strong>{t('parameters.systemPrimaryAction', 'Backups, restore, and diagnostics')}</strong>
-                  <p>{t('parameters.systemModalLead', 'Keep advanced admin operations in one focused modal instead of leaving them open on the page.')}</p>
-                </div>
-
-                <div className="settings-action-side">
-                  <div className="settings-action-note">
-                    <span>{t('parameters.dbSize')}</span>
-                    <strong>{databaseSizeLabel}</strong>
-                  </div>
-                  <div className="settings-action-note">
-                    <span>{t('parameters.diagnostics')}</span>
-                    <strong>{diagLoading ? t('common.loading') : t('common.ready', 'Ready')}</strong>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
-      </div>
+      )}
 
       {showServerConfigModal ? (
         <div className="modal-overlay" onClick={closeServerConfigModal}>
@@ -1137,118 +965,89 @@ export default function ParametersPage() {
 
       {showDocumentCatalogModal ? (
         <div className="modal-overlay" onClick={closeDocumentCatalogModal}>
-          <div className="modal modal-wide" onClick={(event) => event.stopPropagation()}>
+          <div className="modal modal-wide document-catalog-modal" onClick={(event) => event.stopPropagation()}>
             <div className="modal-header">
               <div>
                 <div className="modal-title">{t('parameters.documentCatalogModalTitle', 'Document Catalog')}</div>
-                <div className="card-subtitle">{t('parameters.documentCatalogModalSubtitle', 'Add, rename, and clean up the document names used across tasks from one focused workspace.')}</div>
+                <div className="card-subtitle">{t('parameters.documentCatalogModalSubtitle')}</div>
+                <div className="document-catalog-counts">
+                  <span>{t('parameters.documentCatalogCategories')}: <strong>{documentCatalog.categories.length}</strong></span>
+                  <span>{t('parameters.documentCatalogEntries')}: <strong>{documentCatalog.items.length}</strong></span>
+                </div>
               </div>
               <button className="modal-close" onClick={closeDocumentCatalogModal} type="button">✕</button>
             </div>
 
             <div className="modal-body document-catalog-modal-body">
-              <div className="catalog-modal-summary">
-                <div className="catalog-modal-summary-item">
-                  <span>{t('parameters.documentCatalogCategories', 'Categories')}</span>
-                  <strong>{documentCatalog.categories.length}</strong>
+              <div className="document-catalog-editor">
+                <div className="form-group">
+                  <label className="form-label" htmlFor="catalog-category">{t('parameters.documentTypeCategory')}</label>
+                  <select id="catalog-category" className="input" value={documentTypeCategoryKey}
+                    onChange={(event) => { setDocumentTypeCategoryKey(event.target.value); setExpandedDocumentCategory(event.target.value); }}>
+                    <option value="">{t('parameters.documentTypeCategoryPlaceholder')}</option>
+                    {documentCatalog.categories.map((category) => <option key={category.key} value={category.key}>{category.label}</option>)}
+                  </select>
                 </div>
-                <div className="catalog-modal-summary-item">
-                  <span>{t('parameters.documentCatalogEntries', 'Documents')}</span>
-                  <strong>{documentCatalog.items.length}</strong>
-                </div>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">{t('parameters.documentTypeCategory', 'Category')}</label>
-                <select
-                  className="input"
-                  value={documentTypeCategoryKey}
-                  onChange={(event) => setDocumentTypeCategoryKey(event.target.value)}
-                >
-                  <option value="">{t('parameters.documentTypeCategoryPlaceholder', 'Choose a category')}</option>
-                  {documentCatalog.categories.map((category) => (
-                    <option key={category.key} value={category.key}>{category.label}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">{t('parameters.documentTypeName', 'Document name')}</label>
-                <div className="parameters-inline-row">
-                  <input
-                    className="input input-capitalize-first"
-                    value={documentTypeName}
-                    onChange={(event) => setDocumentTypeName(event.target.value)}
-                    placeholder={t('parameters.documentTypeNamePlaceholder', 'Ex: Acte de naissance')}
-                  />
-                  <button className="btn btn-primary" type="button" onClick={handleSaveDocumentType} disabled={documentTypeBusy}>
-                    {documentTypeBusy ? t('common.saving') : editingDocumentTypeId ? t('common.save') : t('common.add', 'Add')}
-                  </button>
-                </div>
-                {editingDocumentTypeId ? (
-                  <div className="parameters-actions" style={{ justifyContent: 'flex-start', marginTop: 10 }}>
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      type="button"
-                      onClick={() => {
-                        setEditingDocumentTypeId(null);
-                        setDocumentTypeName('');
-                      }}
-                    >
-                      {t('common.cancel')}
+                <div className="form-group">
+                  <label className="form-label" htmlFor="catalog-document-name">{t('parameters.documentTypeName')}</label>
+                  <div className="parameters-inline-row">
+                    <input id="catalog-document-name" ref={documentNameInputRef} className="input input-capitalize-first"
+                      value={documentTypeName} onChange={(event) => setDocumentTypeName(event.target.value)}
+                      placeholder={t('parameters.documentTypeNamePlaceholder')} />
+                    <button className="btn btn-primary btn-sm" type="button" onClick={handleSaveDocumentType} disabled={documentTypeBusy}>
+                      {documentTypeBusy ? t('common.saving') : editingDocumentTypeId ? t('common.save') : t('common.add')}
                     </button>
+                    {editingDocumentTypeId && <button className="btn btn-ghost btn-sm" type="button"
+                      onClick={() => { setEditingDocumentTypeId(null); setDocumentTypeName(''); }}>{t('common.cancel')}</button>}
                   </div>
-                ) : null}
+                </div>
               </div>
+
+              <input className="input document-catalog-search" type="search" value={catalogSearch}
+                aria-label={t('parameters.documentCatalogSearch')} placeholder={t('parameters.documentCatalogSearch')}
+                onChange={(event) => { setCatalogSearch(event.target.value); if (!event.target.value.trim()) setExpandedDocumentCategory(''); }} />
 
               <div className="document-catalog-groups">
-                {documentCatalog.categories.map((category) => {
-                  const items = documentTypesByCategory.get(category.key) || [];
+                {visibleCatalogGroups.length === 0 && <div className="empty-state"><p>{t('common.noData')}</p></div>}
+                {visibleCatalogGroups.map((category) => {
+                  const expanded = expandedDocumentCategory === category.key;
+                  const panelId = `catalog-group-${encodeURIComponent(category.key)}`;
                   return (
-                    <div key={category.key} className="document-catalog-group">
-                      <div className="document-catalog-group-head">
+                    <section key={category.key} className={`document-catalog-group${expanded ? ' is-expanded' : ''}`}>
+                      <button type="button" className="document-catalog-group-head" aria-expanded={expanded} aria-controls={panelId}
+                        onClick={() => setExpandedDocumentCategory(expanded ? '' : category.key)}>
+                        <span className="document-catalog-chevron" aria-hidden="true">›</span>
                         <strong>{category.label}</strong>
-                        <span>{items.length}</span>
-                      </div>
-
-                      {items.length === 0 ? (
-                        <div className="document-catalog-empty">{t('parameters.noDocumentTypesInCategory', 'No documents in this category yet')}</div>
-                      ) : items.map((item) => (
-                        <div key={item.id} className="data-panel document-catalog-item">
-                          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{capitalizeFirst(item.name)}</div>
-                          <div style={{ display: 'flex', gap: 8 }}>
-                            <button
-                              className="btn btn-ghost btn-sm"
-                              type="button"
-                              onClick={() => {
-                                setEditingDocumentTypeId(item.id);
-                                setDocumentTypeCategoryKey(item.category_key);
-                                setDocumentTypeName(capitalizeFirst(item.name));
-                              }}
-                            >
-                              {t('common.edit')}
-                            </button>
-                            <button
-                              className="btn btn-ghost btn-sm"
-                              type="button"
-                              style={{ color: 'var(--red)' }}
-                              onClick={() => handleDeleteDocumentType(item)}
-                            >
-                              {t('common.delete')}
-                            </button>
+                        <span className="document-catalog-group-count">{category.items.length === category.total ? category.total : `${category.items.length} / ${category.total}`}</span>
+                      </button>
+                      <div id={panelId} className="document-catalog-group-items" hidden={!expanded}>
+                        {category.items.length === 0 ? (
+                          <div className="document-catalog-empty">{t('parameters.noDocumentTypesInCategory')}</div>
+                        ) : category.items.map((item) => (
+                          <div key={item.id} className="document-catalog-item">
+                            <div className="document-catalog-item-name">{capitalizeFirst(item.name)}</div>
+                            <div className="document-catalog-item-actions">
+                              <button className="btn btn-ghost btn-sm" type="button" disabled={documentTypeBusy}
+                                onClick={() => {
+                                  setEditingDocumentTypeId(item.id);
+                                  setDocumentTypeCategoryKey(item.category_key);
+                                  setDocumentTypeName(capitalizeFirst(item.name));
+                                  setExpandedDocumentCategory(item.category_key);
+                                  documentNameInputRef.current?.focus();
+                                }}>{t('common.edit')}</button>
+                              <button className="btn btn-ghost btn-sm" type="button" disabled={documentTypeBusy}
+                                style={{ color: 'var(--red)' }} onClick={() => handleDeleteDocumentType(item)}>{t('common.delete')}</button>
+                            </div>
                           </div>
-                        </div>
-                      ))}
-                    </div>
+                        ))}
+                      </div>
+                    </section>
                   );
                 })}
               </div>
             </div>
-
             <div className="modal-footer">
-              <button className="btn btn-ghost" type="button" onClick={closeDocumentCatalogModal}>
-                {t('common.close', 'Close')}
-              </button>
+              <button className="btn btn-ghost btn-sm" type="button" onClick={closeDocumentCatalogModal}>{t('common.close')}</button>
             </div>
           </div>
         </div>
@@ -1506,5 +1305,20 @@ export default function ParametersPage() {
         </div>
       ) : null}
     </>
+  );
+}
+
+function SettingsToolCard({ className, title, description, actionLabel, onOpen, children }) {
+  return (
+    <section className={`card settings-tool-card ${className}`}>
+      <div>
+        <div className="card-title">{title}</div>
+        <p className="card-subtitle">{description}</p>
+      </div>
+      {children}
+      <div className="settings-tool-footer">
+        <button className="btn btn-primary btn-sm" type="button" onClick={onOpen}>{actionLabel}</button>
+      </div>
+    </section>
   );
 }

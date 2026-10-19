@@ -286,6 +286,7 @@
     "empty": "No tasks in the review queue"
   },
   "dashboard": {
+    "viewAllTasks": "View all tasks",
     "title": "Dashboard",
     "heroKicker": "Tradexa",
     "heroTitle": "Monitor every task lane in one view.",
@@ -509,6 +510,7 @@
     }
   },
   "parameters": {
+    "documentCatalogSearch": "Search documents or categories…",
     "title": "Parameters",
     "subtitle": "Configure how this installation connects to the central server and manage local activation.",
     "serverTitle": "Server Connection",

@@ -122,41 +122,26 @@ export default function ReportsPage() {
     count: l.count
   }));
 
-  const pagedTranslatorProd = paginate(translatorProd, translatorPage, 8);
-  const pagedSeniorProd = paginate(seniorProd, seniorPage, 8);
-  const headerStats = overview
-    ? [
-        { label: t('reports.totalTasks'), value: overview.totalTasks ?? 0 },
-        { label: t('reports.overdueTasks'), value: overview.overdueTasks ?? 0 },
-        {
-          label: t('reports.totalPayments'),
-          value: `${overview.totalPayments?.toLocaleString() ?? 0} ${currency}`,
-        },
-      ]
-    : [];
+  const pagedTranslatorProd = paginate(translatorProd, translatorPage, 5);
+  const pagedSeniorProd = paginate(seniorProd, seniorPage, 5);
 
   return (
     <>
       <div className="topbar reports-topbar">
         <div className="reports-topbar-main">
           <div className="reports-topbar-copy">
-            <span className="reports-topbar-kicker">{t('reports.period')}</span>
             <div className="topbar-title reports-topbar-title">{t('reports.title')}</div>
-            <p className="reports-topbar-subtitle">
-              {t('reports.from')} {from} - {t('reports.to')} {to}
-            </p>
           </div>
 
-          {headerStats.length > 0 && (
-            <div className="reports-topbar-stats">
-              {headerStats.map((stat) => (
-                <div key={stat.label} className="reports-topbar-stat">
-                  <span className="reports-topbar-stat-value">{stat.value}</span>
-                  <span className="reports-topbar-stat-label">{stat.label}</span>
-                </div>
-              ))}
-            </div>
-          )}
+          <div className="topbar-actions reports-topbar-actions">
+            <button className="btn btn-ghost btn-sm" onClick={fetchAll}>↻ {t('common.refresh')}</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => handleExport('excel')} disabled={exporting === 'excel'}>
+              {exporting === 'excel' ? '...' : '📊 Excel'}
+            </button>
+            <button className="btn btn-primary btn-sm" onClick={() => handleExport('pdf')} disabled={exporting === 'pdf'}>
+              {exporting === 'pdf' ? '...' : '📄 PDF'}
+            </button>
+          </div>
         </div>
 
         <div className="reports-topbar-actions-wrap">
@@ -171,47 +156,30 @@ export default function ReportsPage() {
               onToChange={(value) => { setDatePreset('custom'); setTo(value); setTranslatorPage(1); setSeniorPage(1); }}
             />
           </div>
-
-          <div className="topbar-actions reports-topbar-actions">
-            <button className="btn btn-ghost btn-sm" onClick={fetchAll}>↻ {t('common.refresh')}</button>
-            <button className="btn btn-ghost btn-sm" onClick={() => handleExport('excel')} disabled={exporting === 'excel'}>
-              {exporting === 'excel' ? '...' : '📊 Excel'}
-            </button>
-            <button className="btn btn-primary btn-sm" onClick={() => handleExport('pdf')} disabled={exporting === 'pdf'}>
-              {exporting === 'pdf' ? '...' : '📄 PDF'}
-            </button>
-          </div>
         </div>
       </div>
 
-      <div className="page-body">
+      <div className="page-body reports-page">
 
         {/* Overview KPI Cards */}
         {overview && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 16, marginBottom: 24 }}>
+          <div className="reports-kpis">
             <KpiCard label={t('reports.totalTasks')} value={overview.totalTasks} icon="📋" color="var(--accent)" />
-            <KpiCard label={t('reports.totalPayments')} value={`${overview.totalPayments?.toLocaleString()} ${currency}`} icon="💰" color="var(--green)" />
+            <KpiCard label={t('reports.totalPayments')} value={`${Number(overview.totalPayments || 0).toLocaleString()} ${currency}`} icon="💰" color="var(--green)" />
             <KpiCard label={t('reports.overdueTasks')} value={overview.overdueTasks} icon="⚠" color="var(--red)" />
             <KpiCard label={t('reports.avgTurnaround')} value={overview.avgTurnaround ? `${overview.avgTurnaround.toFixed(1)}h` : '—'} icon="⏱" color="var(--yellow)" />
+            <KpiCard label={t('tasks.translationFee')} value={`${Number(overview.translation_fees || 0).toLocaleString()} ${currency}`} icon="📄" color="var(--accent)" hint={t('reports.feeBreakdownHint')} />
+            <KpiCard label={t('tasks.deliveryFee')} value={`${Number(overview.delivery_fees || 0).toLocaleString()} ${currency}`} icon="🚚" color="var(--green)" hint={t('reports.feeBreakdownHint')} />
           </div>
         )}
 
-        {overview && <div className="card" style={{ marginBottom: 20 }}>
-          <div className="card-title">{t('reports.feeBreakdown')}</div>
-          <div className="form-hint">{t('reports.feeBreakdownHint')}</div>
-          <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', marginTop: 12 }}>
-            <span>{t('tasks.translationFee')}: <strong>{Number(overview.translation_fees || 0).toLocaleString()} {currency}</strong></span>
-            <span>{t('tasks.deliveryFee')}: <strong>{Number(overview.delivery_fees || 0).toLocaleString()} {currency}</strong></span>
-          </div>
-        </div>}
-
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, marginBottom: 20 }}>
+        <div className="reports-charts">
 
           {/* Tasks by Period */}
-          <div className="card">
+          <div className="card reports-chart-card">
             <div className="card-title">{t('reports.tasksByPeriod')}</div>
             {byPeriod.length > 0 ? (
-              <ResponsiveContainer width="100%" height={220}>
+              <ResponsiveContainer width="100%" height={180}>
                 <BarChart data={byPeriod} margin={{ top: 0, right: 16, left: -10, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                   <XAxis dataKey="date" tick={{ fontSize: 11, fill: 'var(--text-3)' }} />
@@ -231,17 +199,17 @@ export default function ReportsPage() {
           </div>
 
           {/* Status Distribution */}
-          <div className="card">
+          <div className="card reports-chart-card">
             <div className="card-title">{t('reports.statusDistribution')}</div>
             {pieData.length > 0 ? (
-              <ResponsiveContainer width="100%" height={220}>
+              <ResponsiveContainer width="100%" height={180}>
                 <PieChart>
                   <Pie
                     data={pieData}
                     cx="50%"
                     cy="50%"
-                    innerRadius={55}
-                    outerRadius={85}
+                    innerRadius={30}
+                    outerRadius={48}
                     paddingAngle={3}
                     dataKey="value"
                   >
@@ -261,36 +229,41 @@ export default function ReportsPage() {
               </div>
             )}
           </div>
+          {/* Language Pairs */}
+          <div className="card reports-chart-card reports-language-card">
+            <div className="card-title">{t('reports.byLanguage')}</div>
+            {langData.length > 0 ? (
+              <ResponsiveContainer width="100%" height={180}>
+                <BarChart data={langData} layout="vertical" margin={{ top: 0, right: 8, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <XAxis type="number" tick={{ fontSize: 11, fill: 'var(--text-3)' }} />
+                  <YAxis type="category" dataKey="name" tick={({ x, y, payload }) => <text x={x} y={y} dy={3} textAnchor="end" fontSize={10} fill="var(--text-2)">{payload.value}</text>} width={128} interval={0} />
+                  <Tooltip
+                    contentStyle={{ background: 'var(--bg-2)', border: '1px solid var(--border)', borderRadius: 8 }}
+                  />
+                  <Bar dataKey="count" radius={[0, 4, 4, 0]} name={t('reports.tasks')}>
+                    {langData.map((_, i) => <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="empty-state" style={{ height: 140 }}><p>{t('reports.noData')}</p></div>
+            )}
+          </div>
+
         </div>
 
-        {/* Language Pairs */}
-        <div className="card" style={{ marginBottom: 20 }}>
-          <div className="card-title">{t('reports.byLanguage')}</div>
-          {langData.length > 0 ? (
-            <ResponsiveContainer width="100%" height={200}>
-              <BarChart data={langData} layout="vertical" margin={{ top: 0, right: 24, left: 100, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                <XAxis type="number" tick={{ fontSize: 11, fill: 'var(--text-3)' }} />
-                <YAxis type="category" dataKey="name" tick={{ fontSize: 11, fill: 'var(--text-2)' }} width={120} />
-                <Tooltip
-                  contentStyle={{ background: 'var(--bg-2)', border: '1px solid var(--border)', borderRadius: 8 }}
-                />
-                <Bar dataKey="count" radius={[0, 4, 4, 0]} name={t('reports.tasks')}>
-                  {langData.map((_, i) => <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          ) : (
-            <div className="empty-state" style={{ height: 140 }}><p>{t('reports.noData')}</p></div>
-          )}
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
+        <div className="reports-productivity">
 
           {/* Translator Productivity */}
-          <div className="card">
-            <div className="card-title">{t('reports.translatorProductivity')}</div>
-            <div className="form-hint" style={{ marginBottom: 12 }}>{t('reports.productivityHint')}</div>
+          <div className="card reports-productivity-card reports-translator-card">
+            <div className="reports-productivity-heading">
+              <div className="card-title">{t('reports.translatorProductivity')}</div>
+              <details className="reports-productivity-note">
+                <summary aria-label={t('common.details')} title={t('common.details')}>ⓘ</summary>
+                <div className="form-hint">{t('reports.productivityHint')}</div>
+              </details>
+            </div>
             {translatorProd.length > 0 ? (
               <>
               <div className="table-wrap">
@@ -310,7 +283,7 @@ export default function ReportsPage() {
                       <tr key={r.id}>
                         <td className="font-bold">{r.name}</td>
                         <td className="text-sm">{r.total}</td>
-                        <td className="text-sm">{r.documents}{r.uncounted_tasks > 0 && <div className="form-hint">{t('reports.uncountedTasks', { count: r.uncounted_tasks })}</div>}</td>
+                        <td className="text-sm">{r.documents}{r.uncounted_tasks > 0 && <span className="reports-uncounted" title={t('reports.uncountedTasks', { count: r.uncounted_tasks })} aria-label={t('reports.uncountedTasks', { count: r.uncounted_tasks })}>⚠ {r.uncounted_tasks}</span>}</td>
                         <td className="text-sm" style={{ color: 'var(--green)' }}>{r.validated}</td>
                         <td className="text-sm" style={{ color: 'var(--red)' }}>{r.returned}</td>
                         <td className="text-sm text-muted">{r.avg_hours ? `${r.avg_hours.toFixed(1)}h` : '—'}</td>
@@ -327,9 +300,14 @@ export default function ReportsPage() {
           </div>
 
           {/* Senior Productivity */}
-          <div className="card">
-            <div className="card-title">{t('reports.seniorProductivity')}</div>
-            <div className="form-hint" style={{ marginBottom: 12 }}>{t('reports.reviewProductivityHint')}</div>
+          <div className="card reports-productivity-card reports-senior-card">
+            <div className="reports-productivity-heading">
+              <div className="card-title">{t('reports.seniorProductivity')}</div>
+              <details className="reports-productivity-note">
+                <summary aria-label={t('common.details')} title={t('common.details')}>ⓘ</summary>
+                <div className="form-hint">{t('reports.reviewProductivityHint')}</div>
+              </details>
+            </div>
             {seniorProd.length > 0 ? (
               <>
               <div className="table-wrap">
@@ -346,7 +324,7 @@ export default function ReportsPage() {
                       <tr key={r.id}>
                         <td className="font-bold">{r.name}</td>
                         <td className="text-sm" style={{ color: 'var(--green)' }}>{r.total}</td>
-                        <td className="text-sm">{r.documents}{r.uncounted_tasks > 0 && <div className="form-hint">{t('reports.uncountedTasks', { count: r.uncounted_tasks })}</div>}</td>
+                        <td className="text-sm">{r.documents}{r.uncounted_tasks > 0 && <span className="reports-uncounted" title={t('reports.uncountedTasks', { count: r.uncounted_tasks })} aria-label={t('reports.uncountedTasks', { count: r.uncounted_tasks })}>⚠ {r.uncounted_tasks}</span>}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -364,9 +342,9 @@ export default function ReportsPage() {
   );
 }
 
-function KpiCard({ label, value, icon, color }) {
+function KpiCard({ label, value, icon, color, hint }) {
   return (
-    <div className="stat-card">
+    <div className="stat-card" title={hint}>
       <div className="stat-icon" style={{ background: `${color}20`, color }}>{icon}</div>
       <div>
         <div className="stat-value">{value}</div>
