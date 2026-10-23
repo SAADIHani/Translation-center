@@ -49,6 +49,9 @@ Responsable de la qualité. Peut :
 - voir la file d'attente des traductions à valider
 - approuver une traduction (passe à l'étape suivante)
 - retourner une traduction au traducteur avec un commentaire (correction demandée)
+- consulter les rapports d’activité et de productivité, sans données financières
+
+Les seniors n’ont pas accès à la caisse, aux dépenses, aux prix, aux paiements ni aux soldes. La création des tâches avec tarification et les opérations d’encaissement, de remise finale ou de remboursement restent réservées à l’administration et à la réception.
 
 ---
 
@@ -113,7 +116,7 @@ Réservés à l'administrateur. Tous filtrables par période :
 - **Par période** : évolution dans le temps (graphique)
 - **Par langue** : quelles paires de langues rapportent le plus
 - **Productivité des traducteurs** : nombre de tâches, volume traduit, délais moyens
-- **Productivité des seniors** : nombre de validations, taux de retour
+- **Productivité des seniors** : traductions personnelles et travaux des autres personnes révisés par chaque senior, comptés une seule fois par tâche
 
 Idéal pour les revues mensuelles ou la prise de décision (recrutement, tarification, etc.).
 
@@ -252,8 +255,9 @@ Si vous souhaitez aller plus loin, voici des fonctionnalités qui peuvent être 
 - Les traducteurs conservent dans **Tâches** la liste de leurs travaux soumis ou terminés, même après une réattribution. Le filtre **Toutes les dates** permet de retrouver les anciens travaux.
 - La recherche accepte les éléments du nom complet, le numéro de tâche, les noms et types de fichiers, les téléphones, les langues et les notes. Le tri propose les dates croissantes/décroissantes et les noms de A à Z/Z à A.
 - À la création, renseignez le **nombre de documents réels** : deux PDF représentant le recto et le verso d'un document comptent comme un document. Ce nombre ne dépend pas des fichiers importés.
-- Dans **Rapports**, sélectionnez le mois ou une période personnalisée. La productivité de traduction suit la date de soumission, celle de révision la date de validation, même si la tâche est ensuite livrée. Les seniors figurent aussi dans les travaux de traduction. Les soumissions ou validations répétées comptent une fois par personne et tâche, à la dernière date correspondante.
+- Dans **Rapports**, sélectionnez le mois ou une période personnalisée. Comme dans la liste des tâches, la productivité utilise la date de création, la personne actuellement assignée et le nombre actuel de documents. Seules les tâches en révision, en validation, validées ou terminées sont comptées. Le rapport senior additionne ses traductions personnelles et les travaux des autres personnes qu'il révise : par exemple, 30 + 15 + 20 = 65 documents. Chaque tâche compte une seule fois par personne, même si elle révise son propre travail. Les exports PDF et Excel utilisent les mêmes calculs.
 - Les anciens travaux sans nombre connu sont signalés ; leur nombre de documents peut être renseigné dans les détails de la tâche. Les exports PDF et Excel comprennent les tableaux de productivité.
+- Dans le **rapport senior**, cliquez sur le nom du senior pour développer les détails : son travail personnel apparaît en premier, puis une ligne par traducteur avec le nombre de tâches et de documents. Cliquez à nouveau pour replier les détails. Les exports présentent aussi le détail par nom.
 
 ## Téléphones, numérisation et factures
 

@@ -11,11 +11,15 @@ export function canAccessReports(role) {
 }
 
 export function canCreateTasks(role) {
-  return ['admin', 'reception', 'senior'].includes(role);
+  return canAccessFinance(role);
+}
+
+export function canAccessFinance(role) {
+  return role === 'admin' || role === 'reception';
 }
 
 export function canAccessCaisse(role) {
-  return ['admin', 'reception', 'senior'].includes(role);
+  return canAccessFinance(role);
 }
 
 export function canUseValidationQueue(role) {

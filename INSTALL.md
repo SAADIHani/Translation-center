@@ -13,6 +13,12 @@ Audience: the IT person or office administrator installing and maintaining the a
 - Antivirus / endpoint protection that won't quarantine the bundled `TranslationCenterDesktop.exe`.
 - Build the Windows installer on a **Windows** machine. Building it on macOS or Linux can package the wrong `better-sqlite3` native binary and trigger a startup error mentioning `better_sqlite3.node`.
 
+### Automatic release versions
+
+`npm run build`, `npm run build:win` and `npm run build:mac` automatically increase the patch version before building: `1.0.0` → `1.0.1` → `1.0.2`. Both `package.json` and `package-lock.json` stay in sync, and the installer uses the new version. No Git commit or tag is created.
+
+Each build attempt reserves its version. If the build fails, the next attempt receives the next version number.
+
 ---
 
 ## 2. Choosing an install mode
@@ -99,13 +105,19 @@ Translation Center runs in **30-day trial mode** out of the box. After 30 days y
    ```
    npm run key -- <activation-id>
    ```
-   and returns a 25-character key (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`).
+   and returns a signed key (103 Base32 characters, displayed in groups of five separated by hyphens).
 4. Paste it in **Settings → Activation → Activation Key** → **Activate**.
 
 Notes:
 - The key is **bound to the server PC's hardware**. Replacing the motherboard requires a new key.
 - Clients do **not** activate separately — they inherit the server's licence.
 - Rolling the system clock back more than 1 hour invalidates the trial.
+- Once activated, the licence has no expiry date.
+- After trial expiry, the backend rejects business requests, including login, file access and backups. Health checks and activation status stay available for setup and recovery.
+- Open clients recheck activation every 15 seconds and when brought into focus; the known trial deadline also locks the screen. Existing socket connections are disconnected within 5 seconds of expiry.
+- A failed activation check blocks access and displays a retry button. Client PCs automatically detect activation performed on the server PC.
+
+Run `npm run test:activation` to verify expiry, failed checks, HTTP/socket enforcement and activation recovery against isolated temporary data and signing keys.
 
 ### Test the expired-trial screen safely
 
@@ -115,7 +127,7 @@ For local testing, you can start the app in a temporary expired-trial mode witho
 npm run dev:trial-expired
 ```
 
-This only affects that process. If you need the same behavior for another entry point, start it through:
+This only affects that process. Test overrides can only restrict access; there is no override to force an active trial. If you need the same behavior for another entry point, start it through:
 
 ```
 node scripts/run-with-activation-test-mode.js expired <your-command>
@@ -241,6 +253,11 @@ It does **not** remove `C:\ProgramData\TranslationCenter\` (your data). Delete i
 - Check `daemon.err.log`.
 - Common cause: another instance of the app already listening on 3001. Quit Tradexa from its tray icon, then run `sc start translationcenterservice.exe`.
 - If `better-sqlite3` errors → the app's Electron runtime is missing. Reinstall.
+
+### Local Mac development says "slice is not valid mach-o file"
+The SQLite native binary may have been replaced by a Windows build. The local Electron launcher now checks SQLite in Electron and restores a compatible cached host binary automatically. Windows builds preserve that cache before replacing native dependencies and validate the restored binary afterwards.
+
+Run `npm run ensure:native` to check or repair it manually. If there is no compatible cached binary, run `npm run rebuild:native`. Run `npm run test:native` to verify cache preservation and repair without changing application data.
 
 ### "Trial expired" right after install
 - Clock was rolled back. Set the system clock to the correct date and restart the service. If the problem persists, contact the developer to reset the activation file.

@@ -4,7 +4,8 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const { getDb, ensureTaskSchemaUpToDate } = require('../db');
-const { requireAuth } = require('../middleware');
+const { requireAuth, requireFinance } = require('../middleware');
+const { taskForRole } = require('../financePermissions');
 const { DATA_DIR } = require('../paths');
 const {
   attachTranslationPairs,
@@ -402,7 +403,7 @@ router.get('/', (req, res) => {
   if (status) { sql += ' AND t.status=?'; params.push(status); }
   sql += ' ORDER BY t.created_at DESC';
   const tasks = attachTranslationPairs(db, db.prepare(sql).all(...params));
-  res.json(tasks);
+  res.json(tasks.map(task => taskForRole(task, req.user.role)));
 });
 
 // GET /api/tasks/validation-queue — all in_review tasks (not locked to someone else)
@@ -422,7 +423,7 @@ router.get('/validation-queue', (req, res) => {
     AND (t.validated_by IS NULL OR t.validated_by = ?)
     ORDER BY t.created_at DESC
   `).all(userId));
-  res.json(tasks);
+  res.json(tasks.map(task => taskForRole(task, req.user.role)));
 });
 
 // GET /api/tasks/:id
@@ -456,7 +457,7 @@ router.get('/:id', (req, res) => {
     ? db.prepare('SELECT * FROM clients WHERE id=?').get(task.client_id)
     : null;
 
-  res.json({ ...task, client, files, history, feedbacks, payments, undo_action: getUndoAction(db, task.id, req.user) });
+  res.json(taskForRole({ ...task, client, files, history, feedbacks, payments, undo_action: getUndoAction(db, task.id, req.user) }, req.user.role));
 });
 
 router.patch('/:id/undo', (req, res) => {
@@ -470,7 +471,7 @@ router.patch('/:id/undo', (req, res) => {
 });
 
 // POST /api/tasks — create task with optional file upload
-router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file', maxCount: 1 }]), (req, res) => {
+router.post('/', requireFinance, upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file', maxCount: 1 }]), (req, res) => {
   res.on('finish', () => {
     if (res.statusCode >= 400) {
       for (const file of getUploadedOriginalFiles(req)) { try { fs.unlinkSync(file.path); } catch (_) {} }
@@ -626,7 +627,7 @@ router.post('/', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file',
 });
 
 // PUT /api/tasks/:id — edit task basic info
-router.put('/:id', (req, res) => {
+router.put('/:id', requireFinance, (req, res) => {
   if (!canUseReceptionTaskActions(req.user)) {
     return res.status(403).json({ error: 'Admin, reception, or senior only' });
   }
@@ -842,7 +843,7 @@ router.delete('/:id/files/:fileId', (req, res) => {
 });
 
 // PATCH /api/tasks/:id/confirm-payment
-router.patch('/:id/confirm-payment', (req, res) => {
+router.patch('/:id/confirm-payment', requireFinance, (req, res) => {
   if (!canUseReceptionTaskActions(req.user)) {
     return res.status(403).json({ error: 'Admin, reception, or senior only' });
   }
@@ -867,7 +868,7 @@ router.patch('/:id/confirm-payment', (req, res) => {
   res.json({ ok: true });
 });
 
-router.patch('/:id/add-payment', (req, res) => {
+router.patch('/:id/add-payment', requireFinance, (req, res) => {
   if (!canUseReceptionTaskActions(req.user)) {
     return res.status(403).json({ error: 'Admin, reception, or senior only' });
   }
@@ -889,7 +890,7 @@ router.patch('/:id/add-payment', (req, res) => {
   res.json({ ok: true });
 });
 
-router.patch('/:id/payments/:paymentId', (req, res) => {
+router.patch('/:id/payments/:paymentId', requireFinance, (req, res) => {
   if (!canUseReceptionTaskActions(req.user)) {
     return res.status(403).json({ error: 'Admin, reception, or senior only' });
   }
@@ -926,7 +927,7 @@ router.patch('/:id/payments/:paymentId', (req, res) => {
   res.json({ ok: true });
 });
 
-router.delete('/:id/payments/:paymentId', (req, res) => {
+router.delete('/:id/payments/:paymentId', requireFinance, (req, res) => {
   if (!canUseReceptionTaskActions(req.user)) {
     return res.status(403).json({ error: 'Admin, reception, or senior only' });
   }
@@ -1144,7 +1145,7 @@ router.patch('/:id/approve', (req, res) => {
 });
 
 // PATCH /api/tasks/:id/complete — admin/reception marks final completion after full payment
-router.patch('/:id/complete', async (req, res) => {
+router.patch('/:id/complete', requireFinance, async (req, res) => {
   if (!canUseReceptionTaskActions(req.user)) {
     return res.status(403).json({ error: 'Admin, reception, or senior only' });
   }
@@ -1298,6 +1299,7 @@ router.post('/:id/upload-translation', upload.single('file'), (req, res) => {
     taskId: task.id,
     filePath,
   });
+  req.io.emit('task_updated', { taskId: task.id, status: task.status });
   res.json({
     ok: true,
     path: filePath,
@@ -1415,7 +1417,7 @@ router.post('/:id/prepare-translation', async (req, res) => {
 // PATCH /api/tasks/:id/cancel — admin or reception only
 // Body: { reason: string }
 // If advance was already paid, automatically creates a refund record.
-router.patch('/:id/cancel', (req, res) => {
+router.patch('/:id/cancel', requireFinance, (req, res) => {
   if (!canUseReceptionTaskActions(req.user)) {
     return res.status(403).json({ error: 'Admin, reception, or senior only' });
   }

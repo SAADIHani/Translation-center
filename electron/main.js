@@ -7,6 +7,7 @@ const net = require('net');
 const { execFileSync, spawn } = require('child_process');
 const { pathToFileURL } = require('url');
 const { ActivationManager } = require('./activation');
+const { clearActivationCache } = require('./activationGuard');
 const { getInstallMode, hasStoredInstallMode, isServiceInstallMode, setInstallMode } = require('./installMode');
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
@@ -1645,7 +1646,9 @@ ipcMain.handle('activation:get-info', async () => {
 });
 
 ipcMain.handle('activation:validate-key', async (_event, key) => {
-  return ActivationManager.setActivationKey(String(key || '').trim());
+  const activated = ActivationManager.setActivationKey(String(key || '').trim());
+  clearActivationCache();
+  return activated;
 });
 
 ipcMain.handle('install-mode:set', async (_event, mode) => {

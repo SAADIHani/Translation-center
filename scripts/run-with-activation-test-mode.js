@@ -4,10 +4,10 @@ const { spawn } = require('child_process');
 
 const mode = String(process.argv[2] || '').trim().toLowerCase();
 const commandArgs = process.argv.slice(3);
-const supportedModes = new Set(['expired', 'active', 'clock-rolled-back']);
+const supportedModes = new Set(['expired', 'clock-rolled-back']);
 
 if (!supportedModes.has(mode) || commandArgs.length === 0) {
-  console.error('Usage: node scripts/run-with-activation-test-mode.js <expired|active|clock-rolled-back> <command> [args...]');
+  console.error('Usage: node scripts/run-with-activation-test-mode.js <expired|clock-rolled-back> <command> [args...]');
   process.exit(1);
 }
 

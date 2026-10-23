@@ -54,6 +54,16 @@ export function SocketProvider({ children }) {
     });
     socketRef.current = socket;
 
+    const activationRequired = (data) => {
+      window.dispatchEvent(new CustomEvent('activation:required', { detail: data }));
+    };
+    socket.on('activation_required', activationRequired);
+    socket.on('connect_error', (error) => {
+      if (['activation_required', 'activation_unavailable'].includes(error.data?.code)) {
+        activationRequired({ error: error.data.code });
+      }
+    });
+
     socket.on('overdue_alert', ({ taskId, clientName }) => {
       setOverdueCount((c) => c + 1);
       addToast(`Overdue: ${clientName} (Task #${taskId})`, 'error');

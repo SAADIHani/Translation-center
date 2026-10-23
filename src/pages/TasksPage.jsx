@@ -13,7 +13,7 @@ import { summarizeTranslationPairs } from '../utils/translationPairs';
 import { capitalizeFirst } from '../utils/textFormat';
 import { matchesTaskSearch, sortTasks } from '../utils/taskSearch';
 import TaskSortSelect from '../components/TaskSortSelect';
-import { canCreateTasks } from '../utils/permissions';
+import { canCreateTasks, canAccessFinance } from '../utils/permissions';
 
 // Tabs visible per role
 const ADMIN_STATUSES      = ['all','received','advance_paid','assigned','in_progress','in_review','validating','validated','completed','returned','cancelled'];
@@ -45,7 +45,7 @@ export default function TasksPage() {
     user.role === 'translator' ? TRANSLATOR_STATUSES :
     user.role === 'senior'     ? SENIOR_STATUSES :
     ADMIN_STATUSES; // admin + reception
-  const canViewFinancialColumns = ['admin', 'reception', 'senior'].includes(user.role);
+  const canViewFinancialColumns = canAccessFinance(user.role);
 
   const fetchTasks = useCallback(async ({ showLoading = true, notifyError = false } = {}) => {
     if (showLoading) setLoading(true);

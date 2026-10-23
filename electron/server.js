@@ -22,6 +22,7 @@ const adminRoutes = require('./routes/admin');
 const deliveryCompanyRoutes = require('./routes/deliveryCompanies');
 const documentTypeRoutes = require('./routes/documentTypes');
 const { ActivationManager } = require('./activation');
+const { getActivationAccess, requireActivation, clearActivationCache } = require('./activationGuard');
 const { canAccessTask, hashToken } = require('./middleware');
 const { requireInstallSecret, getOrCreateSecret } = require('./installSecret');
 const { getDataAbsolutePath, hasUnsafeRelativeStoragePath, normalizeRelativeStoragePath } = require('./taskHelpers');
@@ -58,6 +59,8 @@ function logServer(scope, payload = {}, level = 'info') {
 
 async function startServer() {
   await initDb();
+  clearActivationCache();
+  getActivationAccess();
 
   logServer('startup', {
     port: PORT,
@@ -87,6 +90,12 @@ async function startServer() {
           return next(new Error('install_secret_invalid'));
         }
       }
+    }
+    const access = getActivationAccess();
+    if (!access.allowed) {
+      const error = new Error(access.error);
+      error.data = { code: access.error };
+      return next(error);
     }
     const token =
       socket.handshake.auth?.token ||
@@ -190,10 +199,13 @@ async function startServer() {
   });
 
   app.get('/api/activation-info', SERVICE_MODE ? requireInstallSecret : (_req, _res, next) => next(), (_req, res) => {
-    res.json({
-      ...ActivationManager.getActivationInfo(),
-      source: 'server',
-    });
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      clearActivationCache();
+      res.json({ ...ActivationManager.getActivationInfo(), source: 'server', serverTime: Date.now() });
+    } catch {
+      res.status(503).json({ error: 'activation_unavailable' });
+    }
   });
 
   // Install secret guard runs before any auth/file routes when in service mode.
@@ -204,6 +216,10 @@ async function startServer() {
     try { getOrCreateSecret(); } catch (e) { console.error('[install-secret]', e.message); }
     app.use(requireInstallSecret);
   }
+
+  // Health and activation recovery remain available without a licence. All
+  // business routes, including login, files, backup and restore, are guarded.
+  app.use('/api', requireActivation);
 
   // Authenticated file serving for editor
   const { requireAuth } = require('./middleware');
@@ -336,8 +352,19 @@ async function startServer() {
     });
   });
 
+  // Existing sockets must also stop receiving data when their trial expires.
+  const activationTimer = setInterval(() => {
+    if (!ioInstance.engine.clientsCount) return;
+    const access = getActivationAccess();
+    if (!access.allowed) {
+      ioInstance.emit('activation_required', { error: access.error });
+      ioInstance.disconnectSockets(true);
+    }
+  }, 5000);
+
   // Overdue checker — every 5 minutes
-  setInterval(() => {
+  const overdueTimer = setInterval(() => {
+    if (!getActivationAccess().allowed) return;
     const db = getDb();
     const now = new Date().toISOString();
     const overdue = db.prepare(`
@@ -359,9 +386,16 @@ async function startServer() {
     });
   }, 5 * 60 * 1000);
 
+  server.on('close', () => {
+    clearInterval(activationTimer);
+    clearInterval(overdueTimer);
+  });
+
   return new Promise((resolve, reject) => {
     const handleError = (error) => {
       server.off('listening', handleListening);
+      clearInterval(activationTimer);
+      clearInterval(overdueTimer);
       reject(error);
     };
 

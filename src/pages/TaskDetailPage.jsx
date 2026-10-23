@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
+import { refreshTranslationWorkspace, submitTaskForReview } from '../utils/translationWorkspace';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
+import { canAccessFinance } from '../utils/permissions';
 import DocumentEntriesField from '../components/DocumentEntriesField';
 import PasswordInput from '../components/PasswordInput';
 import SavedClientPicker from '../components/SavedClientPicker';
@@ -304,7 +306,7 @@ export default function TaskDetailPage() {
   }
 
   function handleSubmit() {
-    doAction(() => api.submitTask(id), t('tasks.taskSubmitted'));
+    doAction(() => submitTaskForReview(id), t('tasks.taskSubmitted'));
   }
 
   function handleClaim() {
@@ -522,13 +524,12 @@ export default function TaskDetailPage() {
 
   const isOverdue = task.deadline && new Date(task.deadline) < new Date() && !['completed', 'cancelled'].includes(task.status);
   const isAdmin      = user.role === 'admin';
-  const isReception  = user.role === 'reception';
   const isTranslator = user.role === 'translator';
   const isSenior     = user.role === 'senior';
   const isReviewController = isSenior || isAdmin;
-  const isAdminOrReception = isAdmin || isReception || isSenior;
+  const isAdminOrReception = canAccessFinance(user.role);
+  const canManageTaskFiles = isAdminOrReception || isSenior;
   const isAssignedWorker = (isTranslator || isSenior || isAdmin) && Number(task.assigned_to) === Number(user.id);
-  const isAssignedReviewer = (isSenior || isAdmin) && Number(task.validated_by) === Number(user.id);
   const canAdminTakeOverWork = isAdmin;
   const canAdminSubmitDirectly = isAdmin && ['assigned', 'in_progress', 'returned'].includes(task.status);
   const isFullyPaid = (task.remaining_amount || 0) <= 0;
@@ -555,20 +556,16 @@ export default function TaskDetailPage() {
 
   const originalFiles = task.files?.filter(f => f.file_type === 'original') || [];
   const originalFileDocumentOptions = documentTypesByCategory.get(originalFileEditForm.category_key) || [];
-  const canOpenEditor = originalFiles.length > 0 && (
-    isAdminOrReception ||
-    (isAssignedWorker && ['assigned', 'in_progress', 'returned'].includes(task.status)) ||
-    (isAssignedReviewer && ['validating', 'validated'].includes(task.status))
-  );
+  const canOpenEditor = isAdminOrReception || isSenior || isAssignedWorker;
   const canManagePayments = isAdminOrReception
     && !['completed', 'cancelled'].includes(task.status)
     && (task.status === 'received' || Boolean(task.advance_confirmed));
-  const canAssignWorker = isAdminOrReception
+  const canAssignWorker = (isAdminOrReception || isSenior)
     && ['advance_paid', 'assigned', 'in_progress', 'returned'].includes(task.status);
   const canCancelTask = isAdminOrReception && !['completed', 'cancelled'].includes(task.status);
   const quickFacts = [
     { label: t('tasks.assignedTo'), value: capitalizeFirst(task.assigned_to_name || t('tasks.unassigned')) },
-    { label: t('tasks.remaining'), value: `${(task.remaining_amount || 0).toLocaleString()} ${currency}` },
+    ...(isAdminOrReception ? [{ label: t('tasks.remaining'), value: `${(task.remaining_amount || 0).toLocaleString()} ${currency}` }] : []),
     { label: t('tasks.filesCount'), value: String(task.files?.length || 0) },
     { label: t('tasks.updated'), value: new Date(task.updated_at).toLocaleDateString() },
   ];
@@ -674,6 +671,7 @@ export default function TaskDetailPage() {
   async function handleRefresh() {
     setRefreshing(true);
     try {
+      await refreshTranslationWorkspace(id);
       const refreshedTask = await fetchTask();
       if (refreshedTask) {
         addToast(t('tasks.refreshReady', 'Task data refreshed'), 'success');
@@ -732,8 +730,8 @@ export default function TaskDetailPage() {
                 {isAdminOrReception && <InfoRow label={t('tasks.createdBy')} value={task.created_by_name || '—'} />}
                 <InfoRow label={t('tasks.documentCount')} value={task.document_count ?? t('tasks.countUnknown')} />
                 <InfoRow label={t('clients.phone2')} value={task.client_phone2 || task.client_directory_phone2 || '—'} />
-                {!isTranslator && <InfoRow label={t('tasks.translationFee')} value={`${(Number(task.total_price || 0) - Number(task.delivery_fee || 0)).toLocaleString()} ${currency}`} />}
-                {!isTranslator && <InfoRow label={t('tasks.deliveryFee')} value={`${Number(task.delivery_fee || 0).toLocaleString()} ${currency}`} />}
+                {isAdminOrReception && <InfoRow label={t('tasks.translationFee')} value={`${(Number(task.total_price || 0) - Number(task.delivery_fee || 0)).toLocaleString()} ${currency}`} />}
+                {isAdminOrReception && <InfoRow label={t('tasks.deliveryFee')} value={`${Number(task.delivery_fee || 0).toLocaleString()} ${currency}`} />}
                 {!isTranslator && <InfoRow label={t('tasks.assignedTo')} value={task.assigned_to_name || '—'} />}
                 {(isAdminOrReception || isSenior) && <InfoRow label={t('tasks.validatedBy')} value={task.validated_by_name || '—'} />}
                 {isAdminOrReception && <InfoRow label={t('tasks.totalPrice')} value={`${(task.total_price || 0).toLocaleString()} ${currency}`} />}
@@ -794,7 +792,7 @@ export default function TaskDetailPage() {
                         <span style={{ fontSize: 11, color: 'var(--text-3)' }}>
                           {new Date(file.uploaded_at).toLocaleDateString()}
                         </span>
-                        {isAdminOrReception && file.file_type === 'original' ? (
+                        {canManageTaskFiles && file.file_type === 'original' ? (
                           <>
                             <button className="btn btn-ghost btn-sm" type="button" onClick={() => openOriginalFileEditor(file)} disabled={actionLoading}>
                               {t('common.edit')}
@@ -812,7 +810,7 @@ export default function TaskDetailPage() {
                 <p style={{ color: 'var(--text-3)', fontSize: 13 }}>{t('tasks.noFiles')}</p>
               )}
 
-              {isAdminOrReception && (
+              {canManageTaskFiles && (
                 <div style={{ marginTop: 16 }}>
                   <DocumentEntriesField
                     title={t('tasks.uploadMoreOriginals', 'Upload More Originals')}
@@ -841,7 +839,7 @@ export default function TaskDetailPage() {
             </div>
 
             {/* Feedback */}
-            {task.payments && task.payments.length > 0 && (
+            {isAdminOrReception && task.payments && task.payments.length > 0 && (
               <div className="card">
                 <div className="card-header">
                   <div>
@@ -1153,7 +1151,7 @@ export default function TaskDetailPage() {
       )}
 
       {/* Payment Modal */}
-      {showPaymentModal && (
+      {showPaymentModal && isAdminOrReception && (
         <div className="modal-overlay" onClick={closePaymentModal}>
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 560 }}>
             <div className="modal-header">
@@ -1166,12 +1164,14 @@ export default function TaskDetailPage() {
                   <span>{t('tasks.paidTotal')}</span>
                   <strong style={{ color: 'var(--green)' }}>{(task.credited_paid || task.payments_total || 0).toLocaleString()} {currency}</strong>
                 </div>
-                <div className="task-modal-summary-item">
-                  <span>{t('tasks.remaining')}</span>
-                  <strong style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)' }}>
-                    {(task.remaining_amount || 0).toLocaleString()} {currency}
-                  </strong>
-                </div>
+                {isAdminOrReception && (
+                  <div className="task-modal-summary-item">
+                    <span>{t('tasks.remaining')}</span>
+                    <strong style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)' }}>
+                      {(task.remaining_amount || 0).toLocaleString()} {currency}
+                    </strong>
+                  </div>
+                )}
               </div>
 
               {task.payments && task.payments.length > 0 && (
@@ -1319,12 +1319,14 @@ export default function TaskDetailPage() {
                   <span>{t('tasks.assignedTo')}</span>
                   <strong>{task.assigned_to_name || t('tasks.unassigned')}</strong>
                 </div>
-                <div className="task-modal-summary-item">
-                  <span>{t('tasks.remaining')}</span>
-                  <strong style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)' }}>
-                    {(task.remaining_amount || 0).toLocaleString()} {currency}
-                  </strong>
-                </div>
+                {isAdminOrReception && (
+                  <div className="task-modal-summary-item">
+                    <span>{t('tasks.remaining')}</span>
+                    <strong style={{ color: (task.remaining_amount || 0) > 0 ? 'var(--yellow)' : 'var(--green)' }}>
+                      {(task.remaining_amount || 0).toLocaleString()} {currency}
+                    </strong>
+                  </div>
+                )}
               </div>
 
               <div className="task-modal-panel">
@@ -1354,7 +1356,7 @@ export default function TaskDetailPage() {
       )}
 
       {/* Edit Task Modal */}
-      {showEditModal && (
+      {showEditModal && isAdminOrReception && (
         <div className="modal-overlay" onClick={() => setShowEditModal(false)}>
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 860 }}>
             <div className="modal-header">
@@ -1574,7 +1576,7 @@ export default function TaskDetailPage() {
       )}
 
       {/* Complete Task Modal */}
-      {showCompleteModal && (
+      {showCompleteModal && isAdminOrReception && (
         <div className="modal-overlay" onClick={() => setShowCompleteModal(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-header">

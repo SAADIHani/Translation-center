@@ -11,7 +11,9 @@ import {
   ensureFreshTranslationLocalCopy,
   getTranslationWorkspaceName,
   normalizeServerFilePath,
-  syncLocalTranslationToServer,
+  syncPendingTranslationToServer,
+  refreshTranslationWorkspace,
+  submitTaskForReview,
 } from '../utils/translationWorkspace';
 
 function getExt(fileName) {
@@ -291,23 +293,17 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
       fileName,
       taskId: task.id,
     });
-    const syncResult = await syncLocalTranslationToServer({
-      taskId: task.id,
-      workspaceName: translationWorkspaceName,
-      fileName,
-      absPath,
-    });
+    await syncPendingTranslationToServer(task.id);
     if (options.refreshTask !== false) {
       await onRefresh();
     }
     debugLog('info', 'editor:sync-local-translation:success', {
       absPath,
-      fileName: fileName || syncResult.localFile?.fileName,
+      fileName,
       taskId: task.id,
-      uploadResult: syncResult.uploadResult,
     });
     return true;
-  }, [isElectron, onRefresh, task.id, translationWorkspaceName]);
+  }, [isElectron, onRefresh, task.id]);
 
   const syncRememberedTranslationCopy = useCallback(async (fallbackFileName) => {
     if (!isElectron) return false;
@@ -706,7 +702,7 @@ export default function EditorPage() {
   async function handleSubmitForReview() {
     setSubmittingReview(true);
     try {
-      await api.submitTask(id);
+      await submitTaskForReview(id);
       addToast(t('tasks.taskSubmitted'), 'success');
       await fetchTask();
     } catch (error) {
@@ -719,6 +715,7 @@ export default function EditorPage() {
   async function handleRefresh() {
     setRefreshing(true);
     try {
+      await refreshTranslationWorkspace(id);
       const refreshedTask = await fetchTask();
       if (refreshedTask) {
         addToast(t('editor.workspaceRefreshed', 'Workspace refreshed with the latest task and file data'), 'success');

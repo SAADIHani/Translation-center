@@ -5,21 +5,10 @@ const crypto = require('crypto');
 const multer = require('multer');
 const { DATA_DIR, STORAGE_DIR } = require('../paths');
 const { getDb } = require('../db');
-const { requireAuth, requireStrictAdmin } = require('../middleware');
+const { requireAuth, requireStrictAdmin, requireFinance } = require('../middleware');
 const { attachTranslationPairs, capitalizeFirstText } = require('../taskHelpers');
 
-router.use(requireAuth);
-
-function canAccessCaisse(user) {
-  return ['admin', 'reception', 'senior'].includes(user?.role);
-}
-
-router.use((req, res, next) => {
-  if (!canAccessCaisse(req.user)) {
-    return res.status(403).json({ error: 'Forbidden' });
-  }
-  next();
-});
+router.use(requireAuth, requireFinance);
 
 const invoiceDir = path.join(STORAGE_DIR, 'expense-invoices');
 fs.mkdirSync(invoiceDir, { recursive: true });
@@ -216,7 +205,7 @@ router.get('/expenses', (req, res) => {
   }
 });
 
-// ── POST /api/caisse/expenses — admin, reception, senior ────────────────────
+// ── POST /api/caisse/expenses — admin, reception ────────────────────────────
 router.post('/expenses', invoiceUpload, (req, res) => {
   try {
     const { amount, category } = req.body;
@@ -235,7 +224,8 @@ router.post('/expenses', invoiceUpload, (req, res) => {
     saveInvoices(db, req, result.lastInsertRowid);
     return result.lastInsertRowid;
     })();
-    req.io.emit('expense_added', { id: expenseId, amount: parseFloat(amount) });
+    // Broadcast a refresh signal only; non-finance roles also receive sockets.
+    req.io.emit('expense_added', { id: expenseId });
     res.json({ id: expenseId });
   } catch (err) {
     cleanupUploads(req);
@@ -276,7 +266,7 @@ router.put('/expenses/:id', requireStrictAdmin, invoiceUpload, (req, res) => {
     }
     })();
     for (const file of removedFiles) { try { fs.unlinkSync(path.join(invoiceDir, path.basename(file.file_path))); } catch (_) {} }
-    req.io.emit('expense_added', { id: Number(req.params.id), amount: parseFloat(amount), updated: true });
+    req.io.emit('expense_added', { id: Number(req.params.id), updated: true });
     res.json({ ok: true });
   } catch (err) {
     cleanupUploads(req);

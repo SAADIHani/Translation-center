@@ -187,7 +187,7 @@ export default function CaissePage() {
   const [showAddExpense, setShowAddExpense] = useState(false);
   const [expenseModal, setExpenseModal] = useState({ open: false, expense: null, readOnly: false });
   const [deletingId, setDeletingId] = useState(null);
-  const canAddExpense = ['admin', 'reception', 'senior'].includes(user?.role);
+  const canAddExpense = ['admin', 'reception'].includes(user?.role);
   const canEditExpense = user?.role === 'admin';
 
   const fetchAll = useCallback(async () => {

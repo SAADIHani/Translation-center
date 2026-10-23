@@ -196,7 +196,7 @@ export default function ConnectionGate({ children }) {
         base,
         hasSecret: Boolean(secret.trim()),
       });
-      const res = await fetch(`${base}/api/auth/me`, {
+      const res = await fetch(`${base}/api/activation-info`, {
         method: 'GET',
         headers: { 'X-Install-Secret': secret.trim() },
       });

@@ -14,7 +14,13 @@ function buildHeaders(extra = {}) {
   return headers;
 }
 
-async function request(method, path, body, isFormData = false) {
+function notifyActivationError(error) {
+  if (error === 'activation_required' || error === 'activation_unavailable') {
+    window.dispatchEvent(new CustomEvent('activation:required', { detail: { error } }));
+  }
+}
+
+async function request(method, path, body, isFormData = false, options = {}) {
   const headers = buildHeaders();
   if (body && !isFormData) headers['Content-Type'] = 'application/json';
   const url = `${getApiBaseUrl()}${path}`;
@@ -34,6 +40,7 @@ async function request(method, path, body, isFormData = false) {
     headers,
     body: body ? (isFormData ? body : JSON.stringify(body)) : undefined,
     cache: 'no-store',
+    signal: options.signal,
   });
 
   if (!res.ok) {
@@ -41,6 +48,8 @@ async function request(method, path, body, isFormData = false) {
     const e = new Error(err.message || err.error || 'Request failed');
     e.code = err.error;
     e.status = res.status;
+    // The status check handles its own failure; redispatching it would loop.
+    if (path !== '/activation-info') notifyActivationError(err.error);
     debugLog('warn', 'api:response', {
       method,
       path,
@@ -74,7 +83,7 @@ async function request(method, path, body, isFormData = false) {
 }
 
 export const api = {
-  getActivationStatus: () => request('GET', '/activation-info'),
+  getActivationStatus: (options) => request('GET', '/activation-info', undefined, false, options),
 
   // Auth
   getLoginUsers: () => request('GET', '/auth/login-users'),
@@ -193,7 +202,12 @@ export async function apiFetch(path, options = {}) {
     url,
     method: options.method || 'GET',
   });
-  return fetch(url, { ...options, headers, cache: options.cache ?? 'no-store' });
+  const response = await fetch(url, { ...options, headers, cache: options.cache ?? 'no-store' });
+  if (response.status === 403 || response.status === 503) {
+    const error = await response.clone().json().catch(() => ({}));
+    notifyActivationError(error.error);
+  }
+  return response;
 }
 
 // Health check that does not require auth or install secret. Used by the

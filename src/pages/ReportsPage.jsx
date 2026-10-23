@@ -7,8 +7,11 @@ import {
 import usePageFilters from '../hooks/usePageFilters';
 import { api } from '../api';
 import { useSocket } from '../context/SocketContext';
+import { useAuth } from '../context/AuthContext';
+import { canAccessFinance } from '../utils/permissions';
 import DateRangeFilter from '../components/DateRangeFilter';
 import PaginationControls from '../components/PaginationControls';
+import SeniorProductivityTable from '../components/SeniorProductivityTable';
 import { getPresetRange, paginate } from '../utils/dateFilters';
 import { getApiBaseUrl } from '../utils/serverConfig';
 
@@ -30,6 +33,8 @@ const CHART_COLORS = ['#6366f1', '#10b981', '#f59e0b', '#ef4444', '#06b6d4', '#8
 export default function ReportsPage() {
   const { t } = useTranslation();
   const { addToast, subscribe } = useSocket();
+  const { user } = useAuth();
+  const canViewFinancials = canAccessFinance(user?.role);
   const currency = t('common.currency');
 
   const [overview, setOverview] = useState(null);
@@ -50,7 +55,7 @@ export default function ReportsPage() {
     }
   }, [from, to]);
   useEffect(() => {
-    const events = ['task_created', 'task_updated', 'task_deleted', 'task_assigned', 'task_submitted', 'task_validated', 'task_returned'];
+    const events = ['task_created', 'task_updated', 'task_deleted', 'task_assigned', 'task_submitted', 'task_claimed', 'task_validated', 'task_returned'];
     const unsubs = events.map((eventName) => subscribe(eventName, fetchAll));
     return () => unsubs.forEach((unsub) => unsub());
   }, [subscribe, from, to]);
@@ -165,11 +170,11 @@ export default function ReportsPage() {
         {overview && (
           <div className="reports-kpis">
             <KpiCard label={t('reports.totalTasks')} value={overview.totalTasks} icon="📋" color="var(--accent)" />
-            <KpiCard label={t('reports.totalPayments')} value={`${Number(overview.totalPayments || 0).toLocaleString()} ${currency}`} icon="💰" color="var(--green)" />
+            {canViewFinancials && <KpiCard label={t('reports.totalPayments')} value={`${Number(overview.totalPayments || 0).toLocaleString()} ${currency}`} icon="💰" color="var(--green)" />}
             <KpiCard label={t('reports.overdueTasks')} value={overview.overdueTasks} icon="⚠" color="var(--red)" />
             <KpiCard label={t('reports.avgTurnaround')} value={overview.avgTurnaround ? `${overview.avgTurnaround.toFixed(1)}h` : '—'} icon="⏱" color="var(--yellow)" />
-            <KpiCard label={t('tasks.translationFee')} value={`${Number(overview.translation_fees || 0).toLocaleString()} ${currency}`} icon="📄" color="var(--accent)" hint={t('reports.feeBreakdownHint')} />
-            <KpiCard label={t('tasks.deliveryFee')} value={`${Number(overview.delivery_fees || 0).toLocaleString()} ${currency}`} icon="🚚" color="var(--green)" hint={t('reports.feeBreakdownHint')} />
+            {canViewFinancials && <KpiCard label={t('tasks.translationFee')} value={`${Number(overview.translation_fees || 0).toLocaleString()} ${currency}`} icon="📄" color="var(--accent)" hint={t('reports.feeBreakdownHint')} />}
+            {canViewFinancials && <KpiCard label={t('tasks.deliveryFee')} value={`${Number(overview.delivery_fees || 0).toLocaleString()} ${currency}`} icon="🚚" color="var(--green)" hint={t('reports.feeBreakdownHint')} />}
           </div>
         )}
 
@@ -274,7 +279,6 @@ export default function ReportsPage() {
                       <th>{t('reports.tasksDone')}</th>
                       <th>{t('reports.documentsDone')}</th>
                       <th>{t('reports.validated')}</th>
-                      <th>{t('reports.returned')}</th>
                       <th>{t('reports.avgHours')}</th>
                     </tr>
                   </thead>
@@ -285,7 +289,6 @@ export default function ReportsPage() {
                         <td className="text-sm">{r.total}</td>
                         <td className="text-sm">{r.documents}{r.uncounted_tasks > 0 && <span className="reports-uncounted" title={t('reports.uncountedTasks', { count: r.uncounted_tasks })} aria-label={t('reports.uncountedTasks', { count: r.uncounted_tasks })}>⚠ {r.uncounted_tasks}</span>}</td>
                         <td className="text-sm" style={{ color: 'var(--green)' }}>{r.validated}</td>
-                        <td className="text-sm" style={{ color: 'var(--red)' }}>{r.returned}</td>
                         <td className="text-sm text-muted">{r.avg_hours ? `${r.avg_hours.toFixed(1)}h` : '—'}</td>
                       </tr>
                     ))}
@@ -310,26 +313,7 @@ export default function ReportsPage() {
             </div>
             {seniorProd.length > 0 ? (
               <>
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>{t('users.name')}</th>
-                      <th>{t('reports.tasksDone')}</th>
-                      <th>{t('reports.documentsDone')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pagedSeniorProd.pageItems.map(r => (
-                      <tr key={r.id}>
-                        <td className="font-bold">{r.name}</td>
-                        <td className="text-sm" style={{ color: 'var(--green)' }}>{r.total}</td>
-                        <td className="text-sm">{r.documents}{r.uncounted_tasks > 0 && <span className="reports-uncounted" title={t('reports.uncountedTasks', { count: r.uncounted_tasks })} aria-label={t('reports.uncountedTasks', { count: r.uncounted_tasks })}>⚠ {r.uncounted_tasks}</span>}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <SeniorProductivityTable rows={pagedSeniorProd.pageItems} />
               <PaginationControls t={t} page={pagedSeniorProd.currentPage} totalPages={pagedSeniorProd.totalPages} onChange={setSeniorPage} />
               </>
             ) : (

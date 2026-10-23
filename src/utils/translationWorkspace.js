@@ -88,7 +88,26 @@ export async function cacheServerTranslationFile({ taskId, workspaceName, fileNa
   };
 }
 
-export async function syncLocalTranslationToServer({
+// Word saves, manual refresh and submission must not upload out of order.
+const translationOperations = new Map();
+
+function queueTranslationOperation(taskId, operation) {
+  const key = String(taskId);
+  const previous = translationOperations.get(key) || Promise.resolve();
+  const pending = previous.catch(() => {}).then(operation);
+  translationOperations.set(key, pending);
+  const cleanup = () => {
+    if (translationOperations.get(key) === pending) translationOperations.delete(key);
+  };
+  pending.then(cleanup, cleanup);
+  return pending;
+}
+
+export function syncLocalTranslationToServer(options) {
+  return queueTranslationOperation(options.taskId, () => uploadLocalTranslation(options));
+}
+
+async function uploadLocalTranslation({
   taskId,
   workspaceName,
   fileName,
@@ -133,6 +152,55 @@ export async function syncLocalTranslationToServer({
     localFile,
     uploadResult,
   };
+}
+
+async function syncPendingTranslationChanges(taskId) {
+  const task = await api.getTask(taskId);
+  const file = task.files?.find(entry => entry.file_type === 'translated');
+  if (!file || !window.electronAPI?.getClientFile) return task;
+
+  const workspaceName = getTranslationWorkspaceName(task);
+  const local = await window.electronAPI.getClientFile({ taskId, workspaceName, fileName: file.file_name });
+  if (local?.error) throw new Error(local.error);
+  if (!local?.exists || local.hash === file.file_hash) return task;
+
+  const baseHash = local.meta?.syncedHash || local.meta?.serverHash;
+  // A clean but old reviewer cache must never overwrite a newer server file.
+  if (baseHash && local.hash === baseHash) return task;
+  if (!baseHash || (file.file_hash && file.file_hash !== (local.meta?.serverHash || baseHash))) {
+    throw new Error('The local translation and server version differ. Reopen the translation to reconcile the versions before submitting. Your local file has been kept.');
+  }
+
+  await uploadLocalTranslation({ taskId, workspaceName, fileName: file.file_name, absPath: local.absPath });
+  return api.getTask(taskId);
+}
+
+export function syncPendingTranslationToServer(taskId) {
+  return queueTranslationOperation(taskId, () => syncPendingTranslationChanges(taskId));
+}
+
+export async function submitTaskForReview(taskId) {
+  // This also works after leaving the editor, when its file watcher is gone.
+  await syncPendingTranslationToServer(taskId);
+  return api.submitTask(taskId);
+}
+
+export function refreshTranslationWorkspace(taskId) {
+  return queueTranslationOperation(taskId, async () => {
+    const task = await syncPendingTranslationChanges(taskId);
+    const file = task.files?.find(entry => entry.file_type === 'translated');
+    if (!file || !window.electronAPI?.getClientFile) return task;
+    const workspaceName = getTranslationWorkspaceName(task);
+    const local = await window.electronAPI.getClientFile({ taskId, workspaceName, fileName: file.file_name });
+    if (local?.error) throw new Error(local.error);
+    if (local?.exists && local.hash !== file.file_hash) {
+      await cacheServerTranslationFile({
+        taskId, workspaceName, fileName: file.file_name, filePath: file.file_path,
+        fileHash: file.file_hash, uploadedAt: file.uploaded_at,
+      });
+    }
+    return task;
+  });
 }
 
 export async function ensureFreshTranslationLocalCopy({

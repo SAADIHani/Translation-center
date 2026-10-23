@@ -1,3 +1,4 @@
+const { canAccessFinance, isFinancialTaskAction } = require('./financePermissions');
 const RELATED_TABLES = ['payments', 'refunds', 'feedback', 'alerts', 'task_translation_pairs', 'task_work_records'];
 
 function snapshotTask(db, taskId) {
@@ -21,6 +22,7 @@ function comparable(state) {
 function getUndoAction(db, taskId, user) {
   const row = db.prepare('SELECT * FROM task_undo WHERE task_id=? AND undone_at IS NULL ORDER BY id DESC LIMIT 1').get(taskId);
   if (!row || (user.role !== 'admin' && Number(row.actor_id) !== Number(user.id))) return null;
+  if (!canAccessFinance(user.role) && isFinancialTaskAction(row.action)) return null;
   if (comparable(snapshotTask(db, taskId)) !== comparable(JSON.parse(row.after_json))) return null;
   return { id: row.id, action: row.action, created_at: row.created_at };
 }

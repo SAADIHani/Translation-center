@@ -1,15 +1,19 @@
 {
   "name": "translation-center-app",
-  "version": "1.0.0",
-  "description": "Tradexa \u2014 local-network desktop application",
+  "version": "1.0.1",
+  "description": "Tradexa — local-network desktop application",
   "main": "electron/main.js",
   "scripts": {
     "ensure:electron": "node scripts/ensure-electron-runtime.js",
+    "ensure:native": "node scripts/native-runtime.js",
     "sign:electron": "node scripts/sign-electron-runtime.js",
     "dev": "npm run ensure:electron && npm run sign:electron && concurrently --kill-others-on-fail \"vite\" \"wait-on http://localhost:5173 && nodemon --watch electron --ext js --exec \\\"node scripts/run-electron.js\\\" .\"",
     "dev:trial-expired": "node scripts/run-with-activation-test-mode.js expired npm run dev",
+    "prebuild": "npm version patch --no-git-tag-version --ignore-scripts",
     "build": "vite build && node scripts/build-win.js",
+    "prebuild:win": "npm version patch --no-git-tag-version --ignore-scripts",
     "build:win": "vite build && node scripts/build-win.js",
+    "prebuild:mac": "npm version patch --no-git-tag-version --ignore-scripts",
     "build:mac": "vite build && electron-builder --mac",
     "rebuild:native": "electron-rebuild -f -w better-sqlite3",
     "dev:mac": "npm run rebuild:native && npm run dev",
@@ -21,7 +25,10 @@
     "electron": "npm run ensure:electron && npm run sign:electron && node scripts/run-electron.js .",
     "server": "node electron/server.js",
     "postinstall": "npm run ensure:electron && npm run sign:electron && electron-rebuild -f -w better-sqlite3",
-    "test:workflow": "node scripts/workflow-smoke.js"
+    "test:workflow": "node scripts/workflow-smoke.js",
+    "test:activation": "node scripts/activation-smoke.js",
+    "test:native": "node scripts/native-runtime-smoke.js",
+    "test:productivity": "node scripts/productivity-smoke.js"
   },
   "keywords": [],
   "author": "Tradexa",

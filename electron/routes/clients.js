@@ -12,6 +12,7 @@ const {
   upsertClient,
 } = require('../taskHelpers');
 const { DATA_DIR } = require('../paths');
+const { taskForRole } = require('../financePermissions');
 
 router.use(requireAuth);
 
@@ -78,7 +79,7 @@ router.get('/:id', (req, res) => {
     ORDER BY t.created_at DESC, t.id DESC
   `).all(client.id));
 
-  res.json({ ...client, tasks });
+  res.json({ ...client, tasks: tasks.map(task => taskForRole(task, req.user.role)) });
 });
 
 router.post('/', (req, res) => {

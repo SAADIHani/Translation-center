@@ -11,7 +11,8 @@ const SALT = 'you will never walk alone city';
 const TRIAL_DURATION_DAYS = 30;
 const CLOCK_TOLERANCE_MS = 60 * 60 * 1000; // 1 hour clock skew tolerance
 const DAY_MS = 24 * 60 * 60 * 1000;
-const ACTIVATION_TEST_MODES = new Set(['expired', 'active', 'clock-rolled-back']);
+// Test overrides may only restrict access; none may grant a trial or licence.
+const ACTIVATION_TEST_MODES = new Set(['expired', 'clock-rolled-back']);
 
 // Ed25519 public key. The matching PRIVATE key never ships with the app.
 // Windows Server-app installs store activation state in ProgramData so the
@@ -54,19 +55,6 @@ function applyActivationTestMode(info) {
     };
   }
 
-  if (mode === 'active') {
-    return {
-      ...info,
-      activationKey: '',
-      isActivated: false,
-      firstUseAt: now - 3 * DAY_MS,
-      trialExpirationDate: getTrialExpirationDate(now - 3 * DAY_MS),
-      isTrialActive: true,
-      remainingTrialDays: TRIAL_DURATION_DAYS - 3,
-      clockRolledBack: false,
-    };
-  }
-
   return {
     ...info,
     activationKey: '',
@@ -80,17 +68,20 @@ function applyActivationTestMode(info) {
 }
 
 class ConfigEncryptionService {
+  static cachedKeyMaterial;
   static ENCRYPTION_ALGORITHM = 'aes-256-gcm';
   static KEY_ITERATIONS = 100000;
   static KEY_LENGTH = 32;
   static IV_LENGTH = 16;
 
   static deriveKeyAndIV(machineId) {
+    if (this.cachedKeyMaterial?.machineId === machineId) return this.cachedKeyMaterial;
     const saltBuffer = crypto.createHash('sha256').update(`activation-salt-${machineId}`).digest();
     const machineIdArray = Buffer.from(machineId, 'utf8');
     const key = crypto.pbkdf2Sync(machineIdArray, saltBuffer, this.KEY_ITERATIONS, this.KEY_LENGTH, 'sha512');
     const iv = crypto.pbkdf2Sync(machineIdArray, saltBuffer, this.KEY_ITERATIONS, this.IV_LENGTH, 'sha512').subarray(0, this.IV_LENGTH);
-    return { key, iv };
+    this.cachedKeyMaterial = { machineId, key, iv };
+    return this.cachedKeyMaterial;
   }
 
   static xorObfuscate(input, key) {
@@ -123,6 +114,15 @@ class ConfigEncryptionService {
 }
 
 class ActivationManager {
+  static cachedMachineId;
+
+  static getMachineId() {
+    // The hardware fingerprint stays stable for this process. Avoid spawning
+    // PowerShell/system_profiler for every request-time licence refresh.
+    if (!this.cachedMachineId) this.cachedMachineId = this.generateMachineId();
+    return this.cachedMachineId;
+  }
+
   static getConfigPath() {
     return path.join(DATA_DIR, CONFIG_FILE);
   }
@@ -247,7 +247,7 @@ class ActivationManager {
   }
 
   static readActivationConfig() {
-    const machineId = this.generateMachineId();
+    const machineId = this.getMachineId();
     let config;
 
     try {

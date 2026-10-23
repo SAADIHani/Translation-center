@@ -57,12 +57,14 @@ async function main() {
     users[role] = { id, token };
   }
   const app = express();
+  const events = [];
   app.use(express.json());
-  app.use((req, _res, next) => { req.io = { emit() {} }; next(); });
+  app.use((req, _res, next) => { req.io = { emit: (...args) => events.push(args) }; next(); });
   app.use('/tasks', require('../electron/routes/tasks'));
   app.use('/clients', require('../electron/routes/clients'));
   app.use('/reports', require('../electron/routes/reports'));
   app.use('/caisse', require('../electron/routes/caisse'));
+  app.use('/payments', require('../electron/routes/payments'));
   app.use((error, _req, res, _next) => res.status(500).json({ error: error.message }));
   server = await new Promise(resolve => { const instance = app.listen(0, '127.0.0.1', () => resolve(instance)); });
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -113,7 +115,7 @@ async function main() {
   await call('reception', 'PATCH', `/tasks/${id}/confirm-payment`, { amount: 500 });
   await call('reception', 'PATCH', `/tasks/${id}/assign`, { user_id: users.translator.id });
   await call('translator', 'PATCH', `/tasks/${id}/start`, {});
-  // A task created in a previous month must count in the month the work was done.
+  // Productivity uses task creation dates, matching the task list's date filter.
   db.prepare("UPDATE tasks SET created_at='2020-01-01T12:00:00.000Z' WHERE id=?").run(id);
   await call('translator', 'PATCH', `/tasks/${id}/submit`, {});
   detail = await call('translator', 'GET', `/tasks/${id}`);
@@ -121,6 +123,8 @@ async function main() {
   const submittedUndoId = detail.undo_action.id;
   const today = new Date().toLocaleDateString('en-CA');
   let workers = await call('admin', 'GET', `/reports/translator-productivity?from=${today}&to=${today}`);
+  assert.equal(workers.find(worker => worker.id === users.translator.id).documents, 0);
+  workers = await call('admin', 'GET', '/reports/translator-productivity?from=2020-01-01&to=2020-01-01');
   assert.equal(workers.find(worker => worker.id === users.translator.id).documents, 1);
   await call('translator', 'PATCH', `/tasks/${id}/undo`, { action_id: submittedUndoId });
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM task_work_records WHERE task_id=?').get(id).count, 0);
@@ -143,6 +147,8 @@ async function main() {
   assert.equal(detail.status, 'completed');
   assert.ok((await call('translator', 'GET', '/tasks')).some(task => task.id === id));
   workers = await call('admin', 'GET', `/reports/senior-productivity?from=${today}&to=${today}`);
+  assert.equal(workers.find(worker => worker.id === users.senior.id).documents, 0);
+  workers = await call('admin', 'GET', '/reports/senior-productivity?from=2020-01-01&to=2020-01-01');
   assert.equal(workers.find(worker => worker.id === users.senior.id).documents, 1);
   await call('reception', 'PATCH', `/tasks/${id}/undo`, { action_id: detail.undo_action.id });
   detail = await call('reception', 'GET', `/tasks/${id}`);
@@ -163,6 +169,9 @@ async function main() {
   await call('senior', 'PATCH', `/tasks/${seniorTask.id}/submit`, {});
   workers = await call('admin', 'GET', `/reports/translator-productivity?from=${today}&to=${today}`);
   assert.equal(workers.find(worker => worker.id === users.senior.id).documents, 3);
+  workers = await call('admin', 'GET', `/reports/senior-productivity?from=${today}&to=${today}`);
+  assert.equal(workers.find(worker => worker.id === users.senior.id).documents, 3);
+  assert.equal(workers.find(worker => worker.id === users.senior.id).own_documents, 3);
   const beforeUndo = (await call('senior', 'GET', `/tasks/${seniorTask.id}`)).undo_action.id;
   db.prepare('UPDATE tasks SET notes=? WHERE id=?').run('Concurrent edit', seniorTask.id);
   await call('senior', 'PATCH', `/tasks/${seniorTask.id}/undo`, { action_id: beforeUndo }, 409);
@@ -214,10 +223,31 @@ async function main() {
   await workbook.xlsx.load(Buffer.from(await excel.arrayBuffer()));
   assert.ok(workbook.getWorksheet('Tasks').getRow(1).values.includes('Documents'));
   assert.ok(workbook.getWorksheet('Translation Work'));
-  assert.ok(workbook.getWorksheet('Review Work'));
+  assert.ok(workbook.getWorksheet('Senior Translator Report'));
+  for (const [sheetName, endpoint] of [['Translation Work', 'translator-productivity'], ['Senior Translator Report', 'senior-productivity']]) {
+    const reportRows = await call('admin', 'GET', `/reports/${endpoint}`);
+    const sheet = workbook.getWorksheet(sheetName);
+    assert.equal(sheet.rowCount - 1, reportRows.length);
+    reportRows.forEach((worker, index) => {
+      const exported = sheet.getRow(index + 2);
+      assert.equal(exported.getCell(1).value, worker.name);
+      assert.equal(exported.getCell(3).value, worker.total);
+      assert.equal(exported.getCell(4).value, worker.documents);
+      if (endpoint === 'senior-productivity') {
+        assert.equal(exported.getCell(5).value, worker.own_documents);
+        const others = worker.contributors.filter(contributor => !contributor.is_own);
+        for (const contributor of others) {
+          assert.ok(exported.getCell(6).value.includes(`${contributor.name || 'Unassigned'}: ${contributor.documents}`));
+        }
+        if (!others.length) assert.equal(exported.getCell(6).value, '—');
+      }
+    });
+  }
   const pdf = await fetch(base + '/reports/export?format=pdf', { headers: binaryHeaders });
   assert.equal(pdf.status, 200);
   assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+  await require('./translation-sync-smoke')({ call, createTask, users, events });
+  await require('./finance-permissions-smoke')({ call, createTask, users, base, events });
   // Legacy table rebuild preserves new fields and every related FK.
   const schema = db.prepare("SELECT sql FROM sqlite_master WHERE name='tasks'").get().sql;
   db.pragma('foreign_keys = OFF');

@@ -3,6 +3,8 @@
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const { ensureNativeRuntime } = require('./native-runtime');
+const { getNodeModulesDistDir, getPlatformPath } = require('./electron-runtime');
 
 const projectDir = path.resolve(__dirname, '..');
 const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
@@ -12,6 +14,7 @@ const targetPlatform = 'win32';
 const targetArch = process.env.BUILD_WIN_ARCH || 'x64';
 const hostPlatform = process.platform;
 const hostArch = process.arch;
+const hostElectronPath = path.join(getNodeModulesDistDir(), getPlatformPath(hostPlatform));
 const shouldRestoreHostDeps =
   process.env.BUILD_WIN_SKIP_RESTORE !== '1' &&
   (hostPlatform !== targetPlatform || hostArch !== targetArch);
@@ -94,21 +97,28 @@ function restoreHostDeps() {
   console.log(
     `\n[build:win] Restoring native app deps for ${hostPlatform}/${hostArch}...`
   );
+  try {
+    ensureNativeRuntime(hostElectronPath);
+    return;
+  } catch {
+    // No usable cached binary: fall back to installing/rebuilding for the host.
+  }
   installAppDeps(hostPlatform, hostArch);
   runElectronRebuild(['-f', '-w', 'better-sqlite3']);
   assertHostNativeModule(
     path.join(projectDir, 'node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.node')
   );
+  ensureNativeRuntime(hostElectronPath);
 }
 
-let buildSucceeded = false;
 let buildError = null;
 
 try {
+  // Keep a validated host copy before installing Windows native dependencies.
+  if (hostPlatform !== targetPlatform || hostArch !== targetArch) ensureNativeRuntime(hostElectronPath);
   installAppDeps(targetPlatform, targetArch);
   packageWindowsApp(targetArch);
   writeChecksums();
-  buildSucceeded = true;
 } catch (error) {
   buildError = error;
 } finally {
@@ -124,9 +134,7 @@ try {
         ].join(' ')
       );
 
-      if (buildSucceeded) {
-        process.exit(0);
-      }
+      if (!buildError) buildError = restoreError;
     }
   }
 }

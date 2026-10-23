@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
 import { api } from '../api';
@@ -19,37 +19,74 @@ export default function ActivationGate({ children }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
-  const [serverManaged, setServerManaged] = useState(false);
+  const [serverManaged, setServerManaged] = useState(true);
+  const [checking, setChecking] = useState(false);
+  const checkId = useRef(0);
 
   const load = useCallback(async () => {
+    const id = ++checkId.current;
+    setChecking(true);
     try {
-      await loadRuntimeInfo();
-      if (isClientInstallRuntime()) {
-        const activation = await api.getActivationStatus();
-        setServerManaged(true);
-        setInfo(activation);
-        if (activation?.isActivated) { setStatus('ok'); return; }
-        if (activation?.isTrialActive && !activation?.clockRolledBack) { setStatus('ok'); return; }
-        setStatus('blocked');
-        return;
+      const runtime = await loadRuntimeInfo();
+      if (window.electronAPI && !runtime) throw new Error('Runtime unavailable');
+      if (id !== checkId.current) return;
+      setServerManaged(isClientInstallRuntime() || !window.electronAPI?.validateActivationKey);
+      // The backend is authoritative for desktop, LAN and browser clients.
+      const activation = await api.getActivationStatus({ signal: AbortSignal.timeout(10000) });
+      if (id !== checkId.current) return;
+      if (typeof activation?.isActivated !== 'boolean' || typeof activation?.isTrialActive !== 'boolean') {
+        throw new Error('Invalid activation response');
       }
-
-      if (!window.electronAPI?.getActivationInfo) {
+      const remainingMs = activation.trialExpirationDate - activation.serverTime;
+      setInfo({ ...activation, trialDeadline: performance.now() + remainingMs });
+      if (activation.isActivated) { setStatus('ok'); return; }
+      if (activation.isTrialActive && !activation.clockRolledBack &&
+          Number.isFinite(remainingMs) && remainingMs > 0) {
         setStatus('ok');
         return;
       }
-
-      const activation = await window.electronAPI.getActivationInfo();
-      setInfo(activation);
-      if (activation?.isActivated) { setStatus('ok'); return; }
-      if (activation?.isTrialActive && !activation?.clockRolledBack) { setStatus('ok'); return; }
       setStatus('blocked');
     } catch {
-      setStatus('ok');
+      if (id === checkId.current) setStatus('error');
+    } finally {
+      if (id === checkId.current) setChecking(false);
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 15000);
+    const onVisible = () => { if (!document.hidden) load(); };
+    const onRequired = (event) => {
+      ++checkId.current; // Ignore any success response already in flight.
+      setStatus(event.detail?.error === 'activation_unavailable' ? 'error' : 'blocked');
+      load();
+    };
+    window.addEventListener('focus', load);
+    window.addEventListener('activation:required', onRequired);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      ++checkId.current;
+      clearInterval(timer);
+      window.removeEventListener('focus', load);
+      window.removeEventListener('activation:required', onRequired);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [load]);
+
+  // Expire at the known deadline even when a periodic check is still pending.
+  useEffect(() => {
+    if (status !== 'ok' || info?.isActivated || !Number.isFinite(info?.trialDeadline)) return;
+    const remaining = info.trialDeadline - performance.now();
+    const timer = setTimeout(() => {
+      if (info.trialDeadline <= performance.now()) {
+        ++checkId.current;
+        setStatus('blocked');
+      }
+      load();
+    }, Math.min(Math.max(remaining, 0), 2147483647));
+    return () => clearTimeout(timer);
+  }, [status, info, load]);
 
   const handleActivate = async () => {
     if (serverManaged) return;
@@ -92,6 +129,7 @@ export default function ActivationGate({ children }) {
   if (status === 'ok') return children;
 
   const isRtl = i18n.language === 'ar';
+  const checkFailed = status === 'error';
 
   return (
     <div className="auth-screen auth-screen--fixed" dir={isRtl ? 'rtl' : 'ltr'}>
@@ -114,7 +152,7 @@ export default function ActivationGate({ children }) {
             <div>
               <h2 className="auth-title">{t('parameters.activationTitle')}</h2>
               <p className="auth-subtitle">
-                {serverManaged
+                {checkFailed ? t('parameters.activationLoadFailed') : serverManaged
                   ? t('parameters.activationServerManaged')
                   : t('parameters.trialExpired')}
               </p>
@@ -122,7 +160,15 @@ export default function ActivationGate({ children }) {
           </div>
 
           <div className="auth-note auth-note--danger">
-            {serverManaged ? t('parameters.activationServerExpired') : t('parameters.trialExpired')}
+            {checkFailed ? t('parameters.activationCheckUnavailable')
+              : info?.clockRolledBack ? t('parameters.activationClockError')
+              : serverManaged ? t('parameters.activationServerExpired') : t('parameters.trialExpired')}
+          </div>
+
+          <div className="auth-actions">
+            <button className="btn btn-secondary" onClick={load} disabled={checking || busy}>
+              {checking ? t('common.loading') : t('parameters.activationRetry')}
+            </button>
           </div>
 
           <div className="auth-support-card">

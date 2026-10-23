@@ -1,5 +1,6 @@
 const { getDb } = require('./db');
 const crypto = require('crypto');
+const { canAccessFinance } = require('./financePermissions');
 
 const SESSION_TTL_DAYS = 14;
 const SESSION_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
@@ -65,4 +66,9 @@ function requireStrictAdmin(req, res, next) {
   next();
 }
 
-module.exports = { requireAuth, requireAdmin, requireStrictAdmin, hashToken, getBearerToken, canAccessTask };
+function requireFinance(req, res, next) {
+  if (!canAccessFinance(req.user?.role)) return res.status(403).json({ error: 'Forbidden' });
+  next();
+}
+
+module.exports = { requireAuth, requireAdmin, requireStrictAdmin, requireFinance, hashToken, getBearerToken, canAccessTask };

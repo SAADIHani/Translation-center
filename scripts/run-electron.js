@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { ensureNativeRuntime } = require('./native-runtime');
 
 const {
   ensureElectronRuntime,
@@ -23,6 +24,7 @@ async function main() {
   fs.writeFileSync(electronPathFile, platformPath);
 
   const executablePath = path.join(runtimeDir, platformPath);
+  ensureNativeRuntime(executablePath);
 
   const child = spawn(executablePath, process.argv.slice(2), {
     cwd: projectDir,

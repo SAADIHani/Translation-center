@@ -4089,6 +4089,13 @@ tr:hover td { background: var(--surface-hover); }
 .reports-productivity-card td:first-child { min-width: 105px; }
 .reports-uncounted { margin-inline-start: 6px; font-size: 10px; color: var(--yellow); white-space: nowrap; }
 .reports-productivity-card .empty-state { padding: 24px 12px; }
+.reports-senior-toggle { display: flex; align-items: center; gap: 8px; width: 100%; padding: 2px 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.reports-senior-toggle-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 18px; height: 18px; border: 1px solid var(--border); border-radius: 4px; color: var(--text-3); }
+.reports-senior-toggle:hover .reports-senior-toggle-icon { border-color: var(--green); color: var(--green); }
+.reports-senior-toggle:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; border-radius: 4px; }
+.reports-productivity-card .reports-senior-detail th, .reports-productivity-card .reports-senior-detail td { background: var(--bg-2); font-size: 12px; letter-spacing: normal; }
+.reports-productivity-card .reports-senior-detail th { padding-inline-start: 34px; color: var(--text-2); text-transform: none; font-weight: 500; }
+.reports-senior-detail td { color: var(--text-2); }
 
 @media (max-width: 1100px) {
   .reports-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
