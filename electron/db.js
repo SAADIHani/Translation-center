@@ -132,9 +132,13 @@ function rebuildTasksTable(database, columnNames = new Set()) {
           END)`
   );
   const previousForeignKeyState = database.pragma('foreign_keys', { simple: true });
+  let rebuildStarted = false;
 
   try {
     database.pragma('foreign_keys = OFF');
+    database.exec('SAVEPOINT rebuild_tasks');
+    rebuildStarted = true;
+    const previousSequence = database.prepare("SELECT seq FROM sqlite_sequence WHERE name='tasks'").get()?.seq;
     database.exec('DROP TABLE IF EXISTS tasks_new');
     database.exec(`
       CREATE TABLE tasks_new (
@@ -155,7 +159,7 @@ function rebuildTasksTable(database, columnNames = new Set()) {
         advance_amount REAL DEFAULT 0,
         advance_confirmed INTEGER DEFAULT 0,
         status TEXT DEFAULT 'received'
-          CHECK(status IN ('received','advance_paid','assigned','in_progress','in_review','validating','validated','completed','returned','cancelled')),
+          CHECK(status IN ('received','advance_paid','assigned','in_progress','paused','in_review','validating','validated','completed','returned','cancelled')),
         assigned_to INTEGER,
         validated_by INTEGER,
         created_by INTEGER,
@@ -240,6 +244,16 @@ function rebuildTasksTable(database, columnNames = new Set()) {
 
     database.exec('DROP TABLE tasks');
     database.exec('ALTER TABLE tasks_new RENAME TO tasks');
+    if (previousSequence !== undefined) {
+      database.prepare("UPDATE sqlite_sequence SET seq=MAX(seq, ?) WHERE name='tasks'").run(previousSequence);
+      if (!database.prepare("SELECT 1 FROM sqlite_sequence WHERE name='tasks'").get()) {
+        database.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('tasks', ?)").run(previousSequence);
+      }
+    }
+    database.exec('RELEASE rebuild_tasks');
+  } catch (error) {
+    if (rebuildStarted) database.exec('ROLLBACK TO rebuild_tasks; RELEASE rebuild_tasks');
+    throw error;
   } finally {
     database.pragma(`foreign_keys = ${previousForeignKeyState ? 'ON' : 'OFF'}`);
   }
@@ -253,6 +267,7 @@ function ensureTaskSchemaUpToDate(database = getDb()) {
   const cols = database.prepare('PRAGMA table_info(tasks)').all();
   const names = new Set(cols.map((column) => column.name));
   const requiredSqlFragments = [
+    "'paused'",
     "'validating'",
     "'validated'",
     "'completed'",
@@ -333,7 +348,7 @@ async function initDb() {
       advance_amount REAL DEFAULT 0,
       advance_confirmed INTEGER DEFAULT 0,
       status TEXT DEFAULT 'received'
-        CHECK(status IN ('received','advance_paid','assigned','in_progress','in_review','validating','validated','completed','returned','cancelled')),
+        CHECK(status IN ('received','advance_paid','assigned','in_progress','paused','in_review','validating','validated','completed','returned','cancelled')),
       assigned_to INTEGER,
       validated_by INTEGER,
       created_by INTEGER,
@@ -373,6 +388,15 @@ async function initDb() {
       FOREIGN KEY(task_id) REFERENCES tasks(id)
     );
 
+    CREATE TABLE IF NOT EXISTS task_validation_notes (
+      task_id INTEGER PRIMARY KEY,
+      note TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      updated_by INTEGER,
+      FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+      FOREIGN KEY(updated_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+
     CREATE TABLE IF NOT EXISTS delivery_companies (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL UNIQUE,
@@ -386,6 +410,7 @@ async function initDb() {
       file_type TEXT NOT NULL CHECK(file_type IN ('original','translated')),
       file_name TEXT NOT NULL,
       file_path TEXT NOT NULL,
+      original_upload_id TEXT,
       document_type_id INTEGER,
       document_type_name TEXT,
       document_type_category_key TEXT,
@@ -618,6 +643,7 @@ function runMigrations(db) {
 
   for (const sql of [
     'ALTER TABLE task_files ADD COLUMN original_name TEXT',
+    'ALTER TABLE task_files ADD COLUMN original_upload_id TEXT',
     'ALTER TABLE clients ADD COLUMN phone2 TEXT',
     'ALTER TABLE tasks ADD COLUMN client_phone2 TEXT',
     'ALTER TABLE tasks ADD COLUMN document_count INTEGER',
@@ -627,6 +653,8 @@ function runMigrations(db) {
     if (!db.prepare(`PRAGMA table_info(${match[1]})`).all().some(c => c.name === match[2])) db.exec(sql);
   }
   db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS task_files_original_upload_id
+      ON task_files(task_id, original_upload_id) WHERE original_upload_id IS NOT NULL;
     CREATE TABLE IF NOT EXISTS task_work_records (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       task_id INTEGER NOT NULL REFERENCES tasks(id),
@@ -647,6 +675,8 @@ function runMigrations(db) {
       undone_at TEXT
     );
     CREATE INDEX IF NOT EXISTS task_work_period ON task_work_records(work_type, done_at, user_id);
+    CREATE INDEX IF NOT EXISTS task_files_by_task_kind ON task_files(task_id, file_type);
+    CREATE INDEX IF NOT EXISTS task_alerts_by_task_kind ON alerts(task_id, alert_type, created_at);
     CREATE INDEX IF NOT EXISTS task_undo_task ON task_undo(task_id, id);
     CREATE TABLE IF NOT EXISTS expense_files (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

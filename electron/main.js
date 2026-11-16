@@ -35,14 +35,14 @@ let serverInstance; // http.Server reference so we can close it on quit
 let tray = null;
 let isQuitting = false;
 let hasShownBackgroundBalloon = false;
-// Map of taskId → chokidar watcher (so we can stop old ones)
+let documentPrintActive = false;
+// Map of task IDs to working file watches.
 const watchers = new Map();
 let installMode = 'client';
 let serviceManagedMode = false;
 let awaitingInstallModeSelection = false;
 let resolveInstallModeSelection = null;
 let startServer;
-let chokidarModulePromise = null;
 
 function logMain(scope, payload = {}, level = 'info') {
   const logger =
@@ -70,7 +70,7 @@ function getProductionStartupErrorCopy() {
 }
 
 function getProductionFileWatchErrorMessage() {
-  return 'Live sync is unavailable right now. You can keep working, then use Refresh to pull the latest file updates.';
+  return 'Tradexa could not start watching the Word file. Try opening the translation again.';
 }
 
 async function showStartupErrorDialog(error) {
@@ -91,18 +91,6 @@ async function showStartupErrorDialog(error) {
     defaultId: 0,
     noLink: true,
   }).catch(() => {});
-}
-
-async function loadChokidar() {
-  if (!chokidarModulePromise) {
-    chokidarModulePromise = import('chokidar')
-      .then((module) => module?.default || module)
-      .catch((error) => {
-        chokidarModulePromise = null;
-        throw error;
-      });
-  }
-  return chokidarModulePromise;
 }
 
 function getStartServer() {
@@ -262,15 +250,19 @@ function sanitizeLegacyLocalWorkspaceName(workspaceName) {
     .replace(/^-+|-+$/g, '') || 'client';
 }
 
-function getClientWorkspaceDir(workspaceName, taskId) {
+function getClientWorkspaceDir(workspaceName, taskId, serverKey) {
+  const safeTaskId = String(taskId || 'task').replace(/[^a-z0-9_-]/gi, '_');
+  if (serverKey) {
+    const serverFolder = computeBufferHash(String(serverKey)).slice(0, 24);
+    return path.join(getLegacyClientFilesDir(), 'workspaces', serverFolder, `task-${safeTaskId}`);
+  }
   if (workspaceName) {
     return path.join(getClientFilesDir(), sanitizeLocalWorkspaceName(workspaceName));
   }
-  const safeTaskId = String(taskId || 'task').replace(/[^a-z0-9_-]/gi, '_');
   return path.join(getClientFilesDir(), `task-${safeTaskId}`);
 }
 
-function hydrateLegacyClientFile(folderPath, safeName, { workspaceName, taskId } = {}) {
+function hydrateLegacyClientFile(folderPath, safeName, { workspaceName, taskId, legacyBase } = {}) {
   const targetPath = path.join(folderPath, safeName);
   const safeTaskId = String(taskId || 'task').replace(/[^a-z0-9_-]/gi, '_');
   const roots = [...new Set([getLegacyClientFilesDir(), getClientFilesDir()])];
@@ -285,31 +277,36 @@ function hydrateLegacyClientFile(folderPath, safeName, { workspaceName, taskId }
     }
     candidatePaths.push(path.join(rootDir, `task-${safeTaskId}`, safeName));
 
-    fs.readdirSync(rootDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && entry.name.startsWith('task-'))
-      .forEach((entry) => candidatePaths.push(path.join(rootDir, entry.name, safeName)));
   });
 
+  // Older workspaces could share a filename across jobs. Recover an edited file
+  // only when the sidecar identifies the exact server revision it came from.
   const candidate = [...new Set(candidatePaths)]
     .filter((absPath) => path.resolve(absPath) !== path.resolve(targetPath) && fs.existsSync(absPath))
-    .map((absPath) => ({ absPath, mtimeMs: fs.statSync(absPath).mtimeMs }))
-    .sort((left, right) => right.mtimeMs - left.mtimeMs)[0];
-
-  if (!candidate?.absPath) return null;
+    .map((absPath) => ({ absPath, meta: readClientFileMeta(absPath), hash: computeFileHash(absPath) }))
+    .filter(({ meta, hash }) => meta?.serverHash === legacyBase.hash
+      && (meta.syncedHash || meta.serverHash) === legacyBase.hash
+      && Date.parse(meta.serverUploadedAt) === Date.parse(legacyBase.uploadedAt)
+      && hash !== legacyBase.hash);
+  if (candidate.length === 0 || new Set(candidate.map(({ hash }) => hash)).size !== 1) return null;
 
   fs.mkdirSync(folderPath, { recursive: true });
-  fs.copyFileSync(candidate.absPath, targetPath);
-  const legacyMetaPath = getClientFileMetaPath(candidate.absPath);
-  if (fs.existsSync(legacyMetaPath)) {
-    fs.copyFileSync(legacyMetaPath, getClientFileMetaPath(targetPath));
-  }
+  fs.copyFileSync(candidate[0].absPath, targetPath, fs.constants.COPYFILE_EXCL);
+  writeClientFileMeta(targetPath, candidate[0].meta);
   return targetPath;
 }
 
 function isInsideClientFilesDir(absPath) {
-  const root = path.resolve(getClientFilesDir());
   const target = path.resolve(String(absPath || ''));
-  return target === root || target.startsWith(`${root}${path.sep}`);
+  return [getClientFilesDir(), getLegacyClientFilesDir()].some((dir) => (
+    target.startsWith(`${path.resolve(dir)}${path.sep}`)
+  ));
+}
+
+function hasWordOwnerFile(absPath) {
+  const dir = path.dirname(absPath);
+  const name = path.basename(absPath);
+  return [`~$${name}`, `~$${name.slice(2)}`].some((owner) => fs.existsSync(path.join(dir, owner)));
 }
 
 function bufferFromIpcBytes(bytes) {
@@ -350,12 +347,58 @@ function writeClientFileMeta(absPath, nextMeta = {}) {
     version: 1,
     serverHash: nextMeta.serverHash || null,
     syncedHash: nextMeta.syncedHash || null,
+    pendingUploadHash: nextMeta.pendingUploadHash || null,
     serverUploadedAt: nextMeta.serverUploadedAt || null,
     lastSyncedAt: nextMeta.lastSyncedAt || new Date().toISOString(),
     source: nextMeta.source || 'unknown',
   };
-  fs.writeFileSync(metaPath, JSON.stringify(normalized, null, 2));
+  writeClientFileAtomically(metaPath, JSON.stringify(normalized, null, 2));
   return normalized;
+}
+
+function writeClientFileAtomically(absPath, bytes) {
+  const tempPath = path.join(path.dirname(absPath), `.tradexa-${crypto.randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(tempPath, bytes, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tempPath, absPath);
+  } finally {
+    try { fs.unlinkSync(tempPath); } catch {}
+  }
+}
+
+function readStableClientFile(absPath) {
+  const before = fs.statSync(absPath);
+  const bytes = fs.readFileSync(absPath);
+  const stats = fs.statSync(absPath);
+  if (!bytes.length || bytes.length !== stats.size || before.ino !== stats.ino
+    || before.ctimeMs !== stats.ctimeMs || before.mtimeMs !== stats.mtimeMs) {
+    throw new Error('Word is still writing the file. Wait for the save to finish and try again.');
+  }
+  return { bytes, hash: computeBufferHash(bytes), mtimeMs: stats.mtimeMs, meta: readClientFileMeta(absPath) };
+}
+
+const MAX_LOCAL_SAVED_COPIES = 20;
+const LOCAL_SAVED_COPY_NAME = /^Word save \d{4}(?:-\d{2}){2}T(?:\d{2}-){3}\d{3}Z [\da-f]{12}\.[a-z0-9]+$/i;
+
+function keepLocalWordSave(absPath) {
+  const ext = path.extname(absPath).toLowerCase();
+  if (!EDITOR_FRIENDLY_EXTENSIONS.has(ext)) return;
+  const { bytes, hash, mtimeMs, meta } = readStableClientFile(absPath);
+  if (hash === meta?.syncedHash) return;
+
+  // Capture the disk save before involving the network. A second offline save
+  // can then replace the working file without erasing the earlier edits.
+  const folder = path.join(path.dirname(absPath), 'Saved copies');
+  const stamp = new Date(mtimeMs).toISOString().replace(/[:.]/g, '-');
+  const copy = path.join(folder, `Word save ${stamp} ${hash.slice(0, 12)}${ext}`);
+  fs.mkdirSync(folder, { recursive: true });
+  if (fs.existsSync(copy)) return;
+  writeClientFileAtomically(copy, bytes);
+
+  const oldCopies = fs.readdirSync(folder).filter((name) => LOCAL_SAVED_COPY_NAME.test(name)).sort().reverse();
+  for (const name of oldCopies.slice(MAX_LOCAL_SAVED_COPIES)) {
+    try { fs.unlinkSync(path.join(folder, name)); } catch {}
+  }
 }
 
 function buildClientFileState(absPath, folderPath, fileName) {
@@ -1261,6 +1304,8 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      // File sync and retry timers must keep running with Word in front.
+      backgroundThrottling: false,
     },
     // titleBarStyle: 'hiddenInset' is macOS-only — use default on Windows
     ...(isWindows ? {} : { titleBarStyle: 'hiddenInset' }),
@@ -1274,6 +1319,24 @@ function createWindow() {
     logMain('window:did-finish-load', {
       url: mainWindow?.webContents.getURL(),
     });
+  });
+
+  mainWindow.webContents.on('context-menu', (_event, { isEditable, selectionText, editFlags }) => {
+    const template = isEditable
+      ? [
+        { role: 'undo', enabled: editFlags.canUndo },
+        { role: 'redo', enabled: editFlags.canRedo },
+        { type: 'separator' },
+        { role: 'cut', enabled: editFlags.canCut },
+        { role: 'copy', enabled: editFlags.canCopy },
+        { role: 'paste', enabled: editFlags.canPaste },
+        { type: 'separator' },
+        { role: 'selectAll', enabled: editFlags.canSelectAll },
+      ]
+      : selectionText && editFlags.canCopy ? [{ role: 'copy' }] : [];
+    if (template.length && mainWindow && !mainWindow.isDestroyed()) {
+      Menu.buildFromTemplate(template).popup({ window: mainWindow });
+    }
   });
 
   mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -1343,6 +1406,9 @@ async function loadPrimaryWindowForCurrentMode() {
 }
 
 app.whenReady().then(async () => {
+  require('./documentPrinting').cleanupPrintCopies().catch((error) => {
+    logMain('document:print-copy-cleanup', formatErrorForLogs(error), 'warn');
+  });
   if (app.dock?.setIcon && fs.existsSync(APP_ICON_PATH)) {
     app.dock.setIcon(APP_ICON_PATH);
   }
@@ -1451,6 +1517,29 @@ ipcMain.handle('shell:openFile', async (_event, absPath) => {
   return openDocumentPath(absPath);
 });
 
+ipcMain.handle('document:print', async (event, { fileName, bytes, expectedHash } = {}) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+    return { ok: false, error: 'Printing is only available from the Tradexa task window.' };
+  }
+  if (documentPrintActive) return { ok: false, error: 'Close the current print dialog before printing another document.' };
+  documentPrintActive = true;
+  try {
+    const { printDocument } = require('./documentPrinting');
+    return await printDocument({
+      fileName,
+      bytes: bufferFromIpcBytes(bytes),
+      expectedHash,
+      owner: mainWindow,
+      openDocument: openDocumentPath,
+    });
+  } catch (error) {
+    logMain('document:print-error', formatErrorForLogs(error), 'error');
+    return { ok: false, error: 'Could not prepare the document for printing.' };
+  } finally {
+    documentPrintActive = false;
+  }
+});
+
 // ── IPC: open a folder in Explorer / Finder
 ipcMain.handle('shell:openFolder', async (_event, absFolderPath) => {
   // If path doesn't exist yet, try to create it
@@ -1463,17 +1552,40 @@ ipcMain.handle('shell:openFolder', async (_event, absFolderPath) => {
 });
 
 // Save a server file as a local working copy on the client machine.
-ipcMain.handle('client-file:save', async (_event, { taskId, workspaceName, fileName, bytes } = {}) => {
+ipcMain.handle('client-file:save', async (_event, {
+  taskId, workspaceName, serverKey, fileName, bytes, expectedLocalHash, expectedDownloadHash, protectOpenDocument, meta,
+} = {}) => {
+  let tempPath;
   try {
-    const folderPath = getClientWorkspaceDir(workspaceName, taskId);
+    const folderPath = getClientWorkspaceDir(workspaceName, taskId, serverKey);
     fs.mkdirSync(folderPath, { recursive: true });
     const safeName = sanitizeLocalFileName(fileName);
     const absPath = path.join(folderPath, safeName);
     const buffer = bufferFromIpcBytes(bytes);
-    fs.writeFileSync(absPath, buffer);
-    return { ok: true, absPath, folderPath, fileName: safeName, hash: computeBufferHash(buffer) };
+    const hash = computeBufferHash(buffer);
+    if (expectedDownloadHash && hash !== expectedDownloadHash) {
+      throw new Error('The server file changed during download. Reopen the document to get the latest version.');
+    }
+    tempPath = path.join(folderPath, `.tradexa-${crypto.randomUUID()}.tmp`);
+    fs.writeFileSync(tempPath, buffer, { flag: 'wx' });
+    if (expectedLocalHash !== undefined) {
+      const currentHash = fs.existsSync(absPath) ? computeFileHash(absPath) : null;
+      if (currentHash !== expectedLocalHash) {
+        throw new Error('The local document changed while opening it. Its edits were kept. Try opening it again.');
+      }
+      if (currentHash && protectOpenDocument && hasWordOwnerFile(absPath)) {
+        throw new Error('A newer server version is available. Close this document in Word, then reopen it from Tradexa.');
+      }
+    }
+    fs.renameSync(tempPath, absPath);
+    if (meta) writeClientFileMeta(absPath, meta);
+    return { ok: true, absPath, folderPath, fileName: safeName, hash };
   } catch (error) {
     return { ok: false, error: error.message };
+  } finally {
+    if (tempPath) {
+      try { fs.unlinkSync(tempPath); } catch {}
+    }
   }
 });
 
@@ -1481,28 +1593,23 @@ ipcMain.handle('client-file:read', async (_event, absPath) => {
   try {
     if (!isInsideClientFilesDir(absPath)) return { ok: false, error: 'File is outside the client working folder' };
     if (!fs.existsSync(absPath)) return { ok: false, error: 'File not found: ' + absPath };
-    const bytes = fs.readFileSync(absPath);
-    const stats = fs.statSync(absPath);
     return {
       ok: true,
       fileName: path.basename(absPath),
-      bytes,
-      hash: computeBufferHash(bytes),
-      mtimeMs: stats.mtimeMs,
-      meta: readClientFileMeta(absPath),
+      ...readStableClientFile(absPath),
     };
   } catch (error) {
     return { ok: false, error: error.message };
   }
 });
 
-ipcMain.handle('client-file:get', async (_event, { taskId, workspaceName, fileName } = {}) => {
+ipcMain.handle('client-file:get', async (_event, { taskId, workspaceName, serverKey, fileName, legacyBase } = {}) => {
   try {
-    const folderPath = getClientWorkspaceDir(workspaceName, taskId);
+    const folderPath = getClientWorkspaceDir(workspaceName, taskId, serverKey);
     const safeName = sanitizeLocalFileName(fileName);
     const absPath = path.join(folderPath, safeName);
-    if (!fs.existsSync(absPath) && workspaceName) {
-      const restoredPath = hydrateLegacyClientFile(folderPath, safeName, { workspaceName, taskId });
+    if (!fs.existsSync(absPath) && workspaceName && legacyBase?.hash && legacyBase.uploadedAt) {
+      const restoredPath = hydrateLegacyClientFile(folderPath, safeName, { workspaceName, taskId, legacyBase });
       if (restoredPath && fs.existsSync(restoredPath)) {
         return buildClientFileState(restoredPath, folderPath, safeName);
       }
@@ -1513,9 +1620,9 @@ ipcMain.handle('client-file:get', async (_event, { taskId, workspaceName, fileNa
   }
 });
 
-ipcMain.handle('client-file:updateMeta', async (_event, { taskId, workspaceName, fileName, meta } = {}) => {
+ipcMain.handle('client-file:updateMeta', async (_event, { taskId, workspaceName, serverKey, fileName, meta } = {}) => {
   try {
-    const folderPath = getClientWorkspaceDir(workspaceName, taskId);
+    const folderPath = getClientWorkspaceDir(workspaceName, taskId, serverKey);
     const safeName = sanitizeLocalFileName(fileName);
     const absPath = path.join(folderPath, safeName);
     if (!fs.existsSync(absPath)) {
@@ -1556,68 +1663,41 @@ ipcMain.handle('client-file:openTaskFolder', async (_event, payload) => {
 //   Sends 'file:changed' event back to renderer whenever the file is written.
 ipcMain.handle('file:watch', async (_event, taskId, absPath) => {
   try {
-    // Stop any existing watcher for this task
-    if (watchers.has(taskId)) {
-      watchers.get(taskId).close();
-      watchers.delete(taskId);
+    if (!absPath || !isInsideClientFilesDir(absPath) || !fs.existsSync(absPath)) {
+      return { ok: false, error: 'Local working file not found' };
     }
-    if (!absPath || !fs.existsSync(absPath)) return { ok: false, error: 'File not found' };
-
-    const chokidar = await loadChokidar();
+    watchers.get(taskId)?.close();
+    watchers.delete(taskId);
     const targetPath = path.resolve(absPath);
-    const targetDir = path.dirname(targetPath);
-    const targetName = path.basename(targetPath);
-
-    logMain('file:watch-start', {
-      taskId,
-      targetPath,
-      targetDir,
-      targetName,
-    });
-
-    const watcher = chokidar.watch(targetDir, {
-      persistent: true,
-      ignoreInitial: true,
-      depth: 0,
-      atomic: true,
-      awaitWriteFinish: { stabilityThreshold: 800, pollInterval: 100 },
-    });
-
-    const emitChanged = (eventType, changedPath) => {
-      const normalizedChangedPath = path.resolve(String(changedPath || ''));
-      if (path.basename(normalizedChangedPath) !== targetName) return;
-
-      logMain('file:watch-event', {
-        taskId,
-        eventType,
-        changedPath: normalizedChangedPath,
-        targetPath,
-      });
-
-      if (eventType !== 'change' && eventType !== 'add') {
-        return;
-      }
-
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('file:changed', { taskId, absPath: targetPath, eventType });
+    let settleTimer;
+    const captureLocalSave = () => {
+      try {
+        keepLocalWordSave(targetPath);
+      } catch (error) {
+        logMain('file:local-copy-unavailable', { taskId, ...formatErrorForLogs(error) }, 'warn');
       }
     };
-
-    watcher.on('error', (error) => {
-      logMain('file:watch-runtime-error', {
-        taskId,
-        targetPath,
-        ...formatErrorForLogs(error),
-      }, 'error');
+    // Poll the path rather than the file handle. Word can delete and replace
+    // that path on save, which can detach an inode-based filesystem watcher.
+    const onFileChanged = (current) => {
+      clearTimeout(settleTimer);
+      if (current.nlink === 0 || current.size === 0) return;
+      settleTimer = setTimeout(() => {
+        captureLocalSave();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('file:changed', { taskId, absPath: targetPath });
+        }
+      }, 1000);
+    };
+    fs.watchFile(targetPath, { persistent: false, interval: 750 }, onFileChanged);
+    watchers.set(taskId, {
+      close() {
+        clearTimeout(settleTimer);
+        fs.unwatchFile(targetPath, onFileChanged);
+        captureLocalSave();
+      },
     });
-
-    // Word often saves by replacing the file atomically, which can emit "add"
-    // instead of a plain "change" depending on the platform and filesystem.
-    watcher.on('change', (changedPath) => emitChanged('change', changedPath));
-    watcher.on('add', (changedPath) => emitChanged('add', changedPath));
-    watcher.on('unlink', (changedPath) => emitChanged('unlink', changedPath));
-
-    watchers.set(taskId, watcher);
+    captureLocalSave();
     return { ok: true };
   } catch (error) {
     logMain('file:watch-setup-error', {
@@ -1635,8 +1715,9 @@ ipcMain.handle('file:watch', async (_event, taskId, absPath) => {
 // ── IPC: stop watching a file
 ipcMain.handle('file:unwatch', async (_event, taskId) => {
   if (watchers.has(taskId)) {
-    watchers.get(taskId).close();
+    const watcher = watchers.get(taskId);
     watchers.delete(taskId);
+    watcher.close();
   }
   return { ok: true };
 });

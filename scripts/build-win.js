@@ -29,7 +29,10 @@ function run(command, args) {
     throw result.error;
   }
 
-  if (typeof result.status === 'number' && result.status !== 0) {
+  if (result.signal) {
+    throw new Error(`${command} terminated by ${result.signal}`);
+  }
+  if (result.status !== 0) {
     throw new Error(`${command} exited with status ${result.status}`);
   }
 }
@@ -100,7 +103,8 @@ function restoreHostDeps() {
   try {
     ensureNativeRuntime(hostElectronPath);
     return;
-  } catch {
+  } catch (error) {
+    if (error.code === 'ELECTRON_RUNTIME_UNAVAILABLE') throw error;
     // No usable cached binary: fall back to installing/rebuilding for the host.
   }
   installAppDeps(hostPlatform, hostArch);
@@ -112,17 +116,19 @@ function restoreHostDeps() {
 }
 
 let buildError = null;
+let targetDepsTouched = false;
 
 try {
   // Keep a validated host copy before installing Windows native dependencies.
   if (hostPlatform !== targetPlatform || hostArch !== targetArch) ensureNativeRuntime(hostElectronPath);
+  targetDepsTouched = true;
   installAppDeps(targetPlatform, targetArch);
   packageWindowsApp(targetArch);
   writeChecksums();
 } catch (error) {
   buildError = error;
 } finally {
-  if (shouldRestoreHostDeps) {
+  if (shouldRestoreHostDeps && targetDepsTouched) {
     try {
       restoreHostDeps();
     } catch (restoreError) {

@@ -1,5 +1,5 @@
 function canAccessFinance(role) {
-  return role === 'admin' || role === 'reception';
+  return ['admin', 'reception', 'senior'].includes(role);
 }
 
 const FINANCIAL_TASK_FIELDS = [

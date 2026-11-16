@@ -14,8 +14,11 @@ export function readPageFilters(page, defaults) {
     }
   }
 
-  if ('sort' in filters && !['date_desc', 'date_asc', 'name_asc', 'name_desc'].includes(filters.sort)) {
+  if ('sort' in filters && !['date_desc', 'date_asc', 'name_asc', 'name_desc', 'language_asc', 'delivery_first', 'no_delivery_first'].includes(filters.sort)) {
     filters.sort = defaults.sort;
+  }
+  if ('dateBasis' in filters && !['created', 'assigned', 'updated', 'assigned_or_updated'].includes(filters.dateBasis)) {
+    filters.dateBasis = defaults.dateBasis;
   }
   if ('datePreset' in filters) {
     if (!DATE_PRESETS.includes(filters.datePreset)) filters.datePreset = defaults.datePreset;

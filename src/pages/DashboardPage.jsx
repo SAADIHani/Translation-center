@@ -14,7 +14,7 @@ import { formatDeadlineForDisplay } from '../utils/deadlines';
 
 const STATUS_COLORS = {
   received: '#64748b', advance_paid: '#eab308', assigned: '#3b82f6',
-  in_progress: '#f97316', in_review: '#a855f7', validating: '#eab308',
+  in_progress: '#f97316', paused: '#94a3b8', in_review: '#a855f7', validating: '#eab308',
   validated: '#22c55e', completed: '#16a34a', returned: '#ef4444', cancelled: '#374151',
 };
 
@@ -44,7 +44,7 @@ export default function DashboardPage() {
 
   // Auto-refresh dashboard on any task event
   useEffect(() => {
-    const events = ['task_created', 'task_updated', 'task_assigned', 'task_submitted', 'task_validated', 'task_returned', 'task_deleted'];
+    const events = ['task_created', 'task_updated', 'task_assigned', 'task_submitted', 'task_validated', 'task_returned', 'task_deleted', 'overdue_alert'];
     const unsubs = events.map(ev => subscribe(ev, fetchAll));
     return () => unsubs.forEach(fn => fn());
   }, [subscribe, fetchAll]);
@@ -77,8 +77,8 @@ export default function DashboardPage() {
     color: STATUS_COLORS[k],
   })) : [];
   const overdueAlertLabel = overdueCount === 1
-    ? t('dashboard.overdueAlertOne', '1 overdue task')
-    : t('dashboard.overdueAlertMany', { count: overdueCount, defaultValue: '{{count}} overdue tasks' });
+    ? t('dashboard.overdueAlertOne', '1 pickup alert')
+    : t('dashboard.overdueAlertMany', { count: overdueCount, defaultValue: '{{count}} pickup alerts' });
 
   const statistics = [
     { label: t('dashboard.totalTasks'), value: overview?.totalTasks ?? 0, icon: '📋', color: 'var(--accent)' },
@@ -185,6 +185,8 @@ export default function DashboardPage() {
                     <th>#</th>
                     <th>{t('tasks.client')}</th>
                     <th>{t('tasks.languages')}</th>
+                    <th>{t('tasks.documentCount')}</th>
+                    <th>{t('tasks.creationDate')}</th>
                     <th>{t('tasks.deadline')}</th>
                     <th>{t('tasks.status')}</th>
                     <th>{t('tasks.assignedTo')}</th>
@@ -196,6 +198,8 @@ export default function DashboardPage() {
                       <td className="text-muted text-sm">#{String(task.id).padStart(4,'0')}</td>
                       <td className="font-bold">{task.client_name}</td>
                       <td className="text-sm">{summarizeTranslationPairs(task)}</td>
+                      <td className="text-sm">{task.document_count ?? t('tasks.countUnknown')}</td>
+                      <td className="text-sm text-muted">{formatDeadlineForDisplay(task.created_at)}</td>
                       <td className="text-sm text-muted">{formatDeadlineForDisplay(task.deadline)}</td>
                       <td><StatusBadge status={task.status} /></td>
                       <td className="text-sm text-muted">{task.assigned_to_name || '—'}</td>

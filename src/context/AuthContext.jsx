@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { api } from '../api';
 import i18n from '../i18n';
 import { applyStoredTheme, applyTheme } from '../utils/theme';
+import { stopTranslationWorkspaceWatches } from '../utils/translationWorkspace';
 
 const AuthContext = createContext(null);
 
@@ -46,6 +47,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   const logout = useCallback(async () => {
+    stopTranslationWorkspaceWatches();
     await api.logout().catch(() => {});
     localStorage.removeItem('tc_token');
     setUser(null);

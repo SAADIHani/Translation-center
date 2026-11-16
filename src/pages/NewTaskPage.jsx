@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
+import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import DocumentEntriesField from '../components/DocumentEntriesField';
 import SavedClientPicker from '../components/SavedClientPicker';
@@ -17,6 +18,12 @@ import {
   getExpandedDocumentUploadEntries,
   hasPartialDocumentEntry,
 } from '../utils/documentTypes';
+import {
+  getOversizedOriginalFile,
+  removeUploadedOriginalFiles,
+  uploadOriginalBatches,
+} from '../utils/originalUploads';
+import { getApiBaseUrl } from '../utils/serverConfig';
 import {
   formatDeadlineForStorage,
   getTodayDateInputValue,
@@ -68,18 +75,30 @@ function findMatchingClientRecord(clients, { fullName, phone, email }) {
 
 export default function NewTaskPage() {
   const { t } = useTranslation();
+  const { user } = useAuth();
   const { addToast } = useSocket();
   const navigate = useNavigate();
   const currency = t('common.currency');
   const todayLabel = useMemo(() => new Date().toLocaleDateString(), []);
   const savedDraft = useMemo(() => readNewTaskDraft(), []);
+  const serverKey = getApiBaseUrl();
+  const pendingUpload = savedDraft?.form?.pendingOriginalUpload;
+  const [createdTaskId, setCreatedTaskId] = useState(() => (
+    pendingUpload?.serverKey === serverKey && pendingUpload?.userId === user?.id
+      ? pendingUpload.taskId
+      : null
+  ));
+  const [uploadProgress, setUploadProgress] = useState(null);
+  const [uploadInterrupted, setUploadInterrupted] = useState(false);
+  const submitting = useRef(false);
+  const finished = useRef(false);
 
   const [clients, setClients] = useState([]);
   const [deliveryCompanies, setDeliveryCompanies] = useState([]);
   const [documentCatalog, setDocumentCatalog] = useState({ categories: [], items: [] });
   const [clientMode, setClientMode] = useState(() => (savedDraft?.form?.client_id ? 'existing' : 'new'));
   const [form, setForm] = useState(() => {
-    const draftForm = savedDraft?.form || {};
+    const { pendingOriginalUpload: _pendingUpload, ...draftForm } = savedDraft?.form || {};
     const draftRecipientType = ['client', 'delivery_company', 'email'].includes(draftForm.completion_recipient_type)
       ? draftForm.completion_recipient_type
       : 'client';
@@ -108,7 +127,7 @@ export default function NewTaskPage() {
   const [documentEntries, setDocumentEntries] = useState(
     () => restoreDraftDocumentEntries(savedDraft?.documentEntries) || [createEmptyDocumentEntry()],
   );
-  const [uploadsOpen, setUploadsOpen] = useState(() => documentEntries.some((entry) => (
+  const [uploadsOpen, setUploadsOpen] = useState(() => Boolean(createdTaskId) || documentEntries.some((entry) => (
     entry.category_key || entry.document_type_id || entry.files?.length > 0
   )));
   const [loading, setLoading] = useState(false);
@@ -121,14 +140,22 @@ export default function NewTaskPage() {
   }, []);
 
   useEffect(() => {
-    if (savedDraft?.updatedAt) {
+    if (savedDraft?.updatedAt && !createdTaskId) {
       addToast(t('tasks.draftRestored', 'Unsaved task draft restored'), 'info');
     }
-  }, [addToast, savedDraft?.updatedAt, t]);
+  }, [addToast, createdTaskId, savedDraft?.updatedAt, t]);
 
   useEffect(() => {
-    writeNewTaskDraft({ form, documentEntries });
-  }, [form, documentEntries]);
+    if (!finished.current) {
+      writeNewTaskDraft({
+        form: createdTaskId ? {
+          ...form,
+          pendingOriginalUpload: { taskId: createdTaskId, serverKey, userId: user?.id },
+        } : form,
+        documentEntries,
+      });
+    }
+  }, [createdTaskId, form, documentEntries, serverKey, user?.id]);
 
   useEffect(() => {
     if (clients.length === 0) {
@@ -260,8 +287,23 @@ export default function NewTaskPage() {
     ));
   }
 
-  function validate() {
+  function validateOriginalFiles(expandedEntries) {
+    if (documentEntries.some((entry) => hasPartialDocumentEntry(entry))) {
+      return t('tasks.documentEntriesIncomplete', 'Each uploaded file needs a type and document name');
+    }
+    const file = getOversizedOriginalFile(expandedEntries);
+    if (file) {
+      return t('tasks.originalFileTooLarge', { name: file.name, defaultValue: '{{name}} exceeds the 25 MB limit per file.' });
+    }
+    return undefined;
+  }
+
+  function validate(expandedEntries) {
     const nextErrors = {};
+    const documentError = validateOriginalFiles(expandedEntries);
+    if (documentError) nextErrors.document_entries = documentError;
+    if (createdTaskId) return nextErrors;
+
     if (isExistingClientMode && !form.client_id) nextErrors.client_id = t('validation.required');
     if (!form.client_name.trim()) nextErrors.client_name = t('validation.required');
     if (form.client_phone.trim() && !isValidPhoneNumber(form.client_phone)) {
@@ -284,62 +326,84 @@ export default function NewTaskPage() {
     ));
     if (invalidPair) nextErrors.translation_pairs = t('tasks.translationPairsInvalid', 'Every translation pair must use two different supported languages');
 
-    if (documentEntries.some((entry) => hasPartialDocumentEntry(entry))) {
-      nextErrors.document_entries = t('tasks.documentEntriesIncomplete', 'Each uploaded file needs a type and document name');
-    } else if (getExpandedDocumentUploadEntries(documentEntries).length > 20) {
-      nextErrors.document_entries = t('tasks.documentEntriesTooManyFiles', 'You can upload up to 20 original documents at once');
-    }
-
     return nextErrors;
+  }
+
+  function openCreatedTask(taskId) {
+    finished.current = true;
+    clearNewTaskDraft();
+    navigate(`/tasks/${taskId}`, { replace: true });
   }
 
   async function handleSubmit(event) {
     event.preventDefault();
-    const nextErrors = validate();
+    if (submitting.current) return;
+    const expandedEntries = getExpandedDocumentUploadEntries(documentEntries);
+    const nextErrors = validate(expandedEntries);
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors);
       if (nextErrors.document_entries) setUploadsOpen(true);
       return;
     }
 
+    if (createdTaskId && !expandedEntries.length) return;
+    submitting.current = true;
     setLoading(true);
+    setUploadProgress(null);
+    setUploadInterrupted(false);
+    setErrors({});
+    let taskId = createdTaskId;
     try {
-      const payload = new FormData();
-      payload.append('client_id', form.client_id);
-      payload.append('client_name', capitalizeFirst(form.client_name.trim()));
-      payload.append('client_phone', form.client_phone);
-      payload.append('client_phone2', form.client_phone2);
-      payload.append('document_count', form.document_count);
-      payload.append('delivery_fee', form.completion_recipient_type === 'delivery_company' ? form.delivery_fee || '0' : '0');
-      payload.append('client_email', form.client_email);
-      payload.append('brought_by', capitalizeFirst(form.brought_by.trim()));
-      if (form.deadline) payload.append('deadline', formatDeadlineForStorage(form.deadline));
-      payload.append('notes', form.notes.trim());
-      payload.append('total_price', form.total_price);
-      payload.append('completion_recipient_type', form.completion_recipient_type);
-      payload.append('completion_recipient_name', capitalizeFirst(form.completion_recipient_name.trim()));
-      if (form.completion_delivery_company_id) {
-        payload.append('completion_delivery_company_id', form.completion_delivery_company_id);
-      }
-      payload.append('translation_pairs', JSON.stringify(form.translation_pairs));
-      const expandedDocumentEntries = getExpandedDocumentUploadEntries(documentEntries);
-      if (expandedDocumentEntries.length > 0) {
-        payload.append('document_entries', JSON.stringify(
-          expandedDocumentEntries.map((entry) => ({
-            document_type_id: Number(entry.document_type_id),
-          })),
-        ));
-        expandedDocumentEntries.forEach((entry) => payload.append('files', entry.file));
+      if (!taskId) {
+        const payload = new FormData();
+        payload.append('client_id', form.client_id);
+        payload.append('client_name', capitalizeFirst(form.client_name.trim()));
+        payload.append('client_phone', form.client_phone);
+        payload.append('client_phone2', form.client_phone2);
+        payload.append('document_count', form.document_count);
+        payload.append('delivery_fee', form.completion_recipient_type === 'delivery_company' ? form.delivery_fee || '0' : '0');
+        payload.append('client_email', form.client_email);
+        payload.append('brought_by', capitalizeFirst(form.brought_by.trim()));
+        if (form.deadline) payload.append('deadline', formatDeadlineForStorage(form.deadline));
+        payload.append('notes', form.notes.trim());
+        payload.append('total_price', form.total_price);
+        payload.append('completion_recipient_type', form.completion_recipient_type);
+        payload.append('completion_recipient_name', capitalizeFirst(form.completion_recipient_name.trim()));
+        if (form.completion_delivery_company_id) {
+          payload.append('completion_delivery_company_id', form.completion_delivery_company_id);
+        }
+        payload.append('translation_pairs', JSON.stringify(form.translation_pairs));
+        const task = await api.createTask(payload);
+        taskId = task.id;
+        if (expandedEntries.length > 0) {
+          setCreatedTaskId(taskId);
+          addToast(t('tasks.taskCreated'), 'success');
+        }
       }
 
-      const result = await api.createTask(payload);
-      clearNewTaskDraft();
-      addToast(t('tasks.taskCreated'), 'success');
-      navigate(`/tasks/${result.id}`);
+      if (expandedEntries.length > 0) {
+        setUploadProgress({ uploaded: 0, total: expandedEntries.length });
+        await uploadOriginalBatches(taskId, expandedEntries, { onProgress: setUploadProgress });
+        addToast(t('tasks.originalsUploaded', 'Original documents uploaded'), 'success');
+      } else {
+        addToast(t('tasks.taskCreated'), 'success');
+      }
+
+      openCreatedTask(taskId);
     } catch (error) {
+      if (taskId) {
+        const uploaded = error.uploadedCount || 0;
+        if (uploaded > 0) {
+          setDocumentEntries(removeUploadedOriginalFiles(documentEntries, uploaded));
+        }
+        setUploadInterrupted(true);
+        setUploadsOpen(true);
+      }
       addToast(error.message, 'error');
     } finally {
+      submitting.current = false;
       setLoading(false);
+      setUploadProgress(null);
     }
   }
 
@@ -352,20 +416,18 @@ export default function NewTaskPage() {
     <>
       <div className="topbar new-task-topbar">
         <div className="new-task-title">
-          <button className="btn btn-ghost btn-sm" onClick={() => navigate('/tasks')}>
+          <button className="btn btn-ghost btn-sm" disabled={loading}
+            onClick={() => createdTaskId ? openCreatedTask(createdTaskId) : navigate('/tasks')}>
             ← {t('common.back')}
           </button>
           <span className="topbar-title">{t('nav.newTask')}</span>
-        </div>
-        <div className="new-task-date">
-          <span>{t('tasks.creationDate', 'Creation Date')}</span>
-          <strong>{todayLabel}</strong>
         </div>
       </div>
 
       <div className="page-body new-task-page">
         <form className="new-task-form" onSubmit={handleSubmit}>
           <div className="new-task-grid">
+            {!createdTaskId && <>
             <section className="card new-task-client-section">
               <div className="card-header new-task-client-header">
                 <div className="card-title">{t('tasks.taskInfo')}</div>
@@ -390,6 +452,10 @@ export default function NewTaskPage() {
                     <span className="client-mode-option-title">{t('clients.addNew', 'New Client')}</span>
                   </button>
                 </div>
+              </div>
+              <div className="form-group">
+                <span className="form-label">{t('tasks.creationDate')}</span>
+                <span className="text-sm">{todayLabel}</span>
               </div>
               {isExistingClientMode && (
                 <div className="form-group new-task-saved-client">
@@ -575,15 +641,6 @@ export default function NewTaskPage() {
                       onChange={e => setField('document_count', e.target.value)} />
                     {errors.document_count && <div className="form-error">{errors.document_count}</div>}
                   </div>
-                  {form.completion_recipient_type === 'delivery_company' && (
-                    <div className="form-group">
-                      <label className="form-label" htmlFor="new-delivery-fee">{t('tasks.deliveryFee')} ({currency})</label>
-                      <input id="new-delivery-fee" className="input" type="number" min="0" step="1" value={form.delivery_fee}
-                        onChange={e => setField('delivery_fee', e.target.value)} />
-                      <div className="form-hint">{t('tasks.deliveryFeeHint')}</div>
-                      {errors.delivery_fee && <div className="form-error">{errors.delivery_fee}</div>}
-                    </div>
-                  )}
                 </div>
               </section>
               <section className="card new-task-pickup-section">
@@ -666,9 +723,19 @@ export default function NewTaskPage() {
                       {t('tasks.recipientEmailHint', 'Use this when translated documents will be sent by email and no original collection is expected.')}
                     </div>
                   )}
+                  {form.completion_recipient_type === 'delivery_company' && (
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label" htmlFor="new-delivery-fee">{t('tasks.deliveryFee')} ({currency})</label>
+                      <input id="new-delivery-fee" className="input" type="number" min="0" step="1" value={form.delivery_fee}
+                        onChange={event => setField('delivery_fee', event.target.value)} />
+                      <div className="form-hint">{t('tasks.deliveryFeeHint')}</div>
+                      {errors.delivery_fee && <div className="form-error">{errors.delivery_fee}</div>}
+                    </div>
+                  )}
                 </div>
               </section>
             </div>
+            </>}
 
             <details className="card new-task-uploads" open={uploadsOpen}
               onToggle={(event) => setUploadsOpen(event.currentTarget.open)}>
@@ -677,6 +744,19 @@ export default function NewTaskPage() {
                 {attachedDocumentCount > 0 && <span className="badge">{attachedDocumentCount} {t('tasks.files')}</span>}
               </summary>
               <div className="new-task-upload-content">
+                {createdTaskId && (
+                  <div role="status" className="form-hint" style={{ marginBottom: 12 }}>
+                    {t('tasks.originalUploadTaskCreated', { id: createdTaskId, defaultValue: 'Task #{{id}} is already created. Upload the remaining files here.' })}
+                    {!loading && !attachedDocumentCount && (
+                      <p>{t('tasks.originalUploadFilesReselect', 'Select any remaining files again; file selections are not kept when you leave this page.')}</p>
+                    )}
+                  </div>
+                )}
+                {uploadInterrupted && (
+                  <div role="alert" className="form-error" style={{ marginBottom: 12 }}>
+                    {t('tasks.originalUploadInterrupted', { remaining: attachedDocumentCount, defaultValue: 'Upload stopped. {{remaining}} files still need to be uploaded.' })}
+                  </div>
+                )}
                 <DocumentEntriesField
                   embedded
                   title={t('tasks.uploadFilesOptional', 'Upload Documents (Optional)')}
@@ -704,8 +784,18 @@ export default function NewTaskPage() {
               <strong>{capitalizeFirst(form.client_name) || t('clients.noExistingYet', 'Choose a client')}</strong>
               <span>{summarizeTranslationPairs(form.translation_pairs) || '—'}</span>
             </div>
-            <button className="btn btn-primary" type="submit" disabled={loading}>
-              {loading ? t('common.saving') : t('tasks.createTask')}
+            {createdTaskId && (
+              <button className="btn btn-ghost" type="button" disabled={loading} onClick={() => openCreatedTask(createdTaskId)}>
+                {t('common.details')}
+              </button>
+            )}
+            {uploadProgress && (
+              <span role="status" className="text-sm text-muted">
+                {t('tasks.originalUploadProgress', { ...uploadProgress, defaultValue: 'Uploading files ({{uploaded}}/{{total}})' })}
+              </span>
+            )}
+            <button className="btn btn-primary" type="submit" disabled={loading || (Boolean(createdTaskId) && !attachedDocumentCount)}>
+              {loading ? t('common.saving') : createdTaskId ? t('tasks.retryOriginalUpload', 'Retry upload') : t('tasks.createTask')}
             </button>
           </div>
         </form>

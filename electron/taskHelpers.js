@@ -64,6 +64,18 @@ function joinRelativeStoragePath(...segments) {
   return normalizeRelativeStoragePath(segments.join('/'));
 }
 
+function taskFilePathKey(relativePath) {
+  // Be conservative before unlinking: legacy paths may use different slashes
+  // or letter case for the same file on a shared or Windows volume.
+  return normalizeRelativeStoragePath(relativePath).normalize('NFC').toLowerCase();
+}
+
+function getReferencedTaskFilePaths(db, { excludingTaskId = null } = {}) {
+  const files = db.prepare('SELECT file_path FROM task_files WHERE (? IS NULL OR task_id<>?)')
+    .all(excludingTaskId, excludingTaskId);
+  return new Set(files.map((file) => taskFilePathKey(file.file_path)));
+}
+
 function getDataAbsolutePath(relativePath) {
   const normalized = normalizeRelativeStoragePath(relativePath);
   if (!normalized) return DATA_DIR;
@@ -113,13 +125,17 @@ function getTaskOriginalsFolderDefaults(taskOrClient, taskId) {
   };
 }
 
-function getClientTranslationFileDefaults(taskOrClient, extension = '.docx') {
-  const workspace = getClientWorkspaceDefaults(taskOrClient);
-  const fileName = getTaskTranslationFileName(taskOrClient, extension);
-  const filePath = joinRelativeStoragePath(workspace.storagePath, fileName);
+function getTaskTranslationFileDefaults(task, extension = '.docx', existingFileName) {
+  const storedWorkspace = normalizeRelativeStoragePath(task.storage_path);
+  const workspacePath = storedWorkspace.startsWith('storage/')
+    ? storedWorkspace
+    : getClientWorkspaceDefaults(task).storagePath;
+  const folderName = `task-${String(task.id).padStart(4, '0')}`;
+  const defaultName = getTaskTranslationFileName(task, extension);
+  const fileName = sanitizeFileName(existingFileName || defaultName, defaultName);
+  const filePath = joinRelativeStoragePath(workspacePath, 'translations', folderName, fileName);
   const absPath = getDataAbsolutePath(filePath);
   return {
-    ...workspace,
     fileName,
     filePath,
     absPath,
@@ -548,7 +564,9 @@ module.exports = {
   getTaskTranslationFileName,
   getClientWorkspaceDefaults,
   getTaskOriginalsFolderDefaults,
-  getClientTranslationFileDefaults,
+  getTaskTranslationFileDefaults,
+  getReferencedTaskFilePaths,
+  taskFilePathKey,
   sanitizeSegment,
   normalizeLanguage,
   normalizePhoneNumber,

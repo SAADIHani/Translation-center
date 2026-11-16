@@ -7,7 +7,7 @@ export function canManageClients(role) {
 }
 
 export function canAccessReports(role) {
-  return ['admin', 'senior'].includes(role);
+  return ['admin', 'senior', 'translator'].includes(role);
 }
 
 export function canCreateTasks(role) {
@@ -15,7 +15,7 @@ export function canCreateTasks(role) {
 }
 
 export function canAccessFinance(role) {
-  return role === 'admin' || role === 'reception';
+  return ['admin', 'reception', 'senior'].includes(role);
 }
 
 export function canAccessCaisse(role) {

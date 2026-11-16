@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import { summarizeTranslationPairs } from '../utils/translationPairs';
 import { debugLog, serializeError } from '../utils/debugLog';
 import { capitalizeFirst } from '../utils/textFormat';
+import { getApiBaseUrl } from '../utils/serverConfig';
 import {
   ensureFreshTranslationLocalCopy,
   getTranslationWorkspaceName,
@@ -14,6 +15,8 @@ import {
   syncPendingTranslationToServer,
   refreshTranslationWorkspace,
   submitTaskForReview,
+  subscribeToTranslationSync,
+  watchTranslationWorkspace,
 } from '../utils/translationWorkspace';
 
 function getExt(fileName) {
@@ -27,12 +30,7 @@ function isWordDocument(fileName) {
 
 function formatSyncTime(value) {
   if (!value) return null;
-  return value.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-}
-
-function parseTimeMs(value) {
-  const time = Date.parse(String(value || ''));
-  return Number.isFinite(time) ? time : 0;
+  return new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 async function triggerBrowserDownload(response, fileName) {
@@ -51,285 +49,193 @@ function triggerBlobDownload(blob, fileName) {
   URL.revokeObjectURL(url);
 }
 
+function formatVersionDate(savedAt, locale) {
+  if (!savedAt) return null;
+  const date = new Date(savedAt);
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleString(locale, {
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+  });
+}
+
+function getVersionDownloadName(version) {
+  const fileName = version.fileName || 'translation.docx';
+  const extensionIndex = fileName.lastIndexOf('.');
+  const date = version.savedAt ? new Date(version.savedAt) : null;
+  const stamp = date && !Number.isNaN(date.getTime())
+    ? date.toISOString().replace('T', ' ').replace(/[:.]/g, '-')
+    : String(version.id).slice(0, 8);
+  const suffix = ` - ${stamp}`;
+  const name = extensionIndex > 0 ? fileName.slice(0, extensionIndex) : fileName;
+  const extension = extensionIndex > 0 ? fileName.slice(extensionIndex) : '';
+  return `${name.slice(0, 90)}${suffix}${extension}`;
+}
+
+function TranslationVersionHistory({ taskId, isElectron }) {
+  const { t, i18n } = useTranslation();
+  const [revision, setRevision] = useState(0);
+  const [history, setHistory] = useState({ status: 'loading', versions: [] });
+  const [visibleVersions, setVisibleVersions] = useState(10);
+  const [downloading, setDownloading] = useState(null);
+  const [downloadFailed, setDownloadFailed] = useState(null);
+  const headingId = `translation-history-title-${taskId}`;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.getTranslationVersions(taskId, { signal: controller.signal })
+      .then(({ versions }) => {
+        if (!Array.isArray(versions)) throw new Error('Invalid version history');
+        if (!controller.signal.aborted) setHistory({ status: 'ready', versions });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setHistory({ status: 'error', versions: [] });
+      });
+    return () => controller.abort();
+  }, [taskId, revision]);
+
+  function refreshHistory() {
+    setHistory({ status: 'loading', versions: [] });
+    setDownloadFailed(null);
+    setRevision((value) => value + 1);
+  }
+
+  async function downloadVersion(version) {
+    setDownloading(version.id);
+    setDownloadFailed(null);
+    try {
+      const response = await api.downloadTranslationVersion(taskId, version.id);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      await triggerBrowserDownload(response, getVersionDownloadName(version));
+    } catch {
+      setDownloadFailed(version.id);
+    } finally {
+      setDownloading(null);
+    }
+  }
+
+  return (
+    <section className="editor-history" aria-labelledby={headingId}>
+      <div className="editor-panel-header">
+        <div>
+          <h3 id={headingId}>{t('editor.versionHistory', 'Previous saves')}</h3>
+          <p>{t('editor.versionHistoryHelp', 'Download an earlier server version as a separate file. The current translation stays unchanged.')}</p>
+        </div>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={refreshHistory}
+          disabled={history.status === 'loading' || downloading !== null}
+        >
+          {t('common.refresh', 'Refresh')}
+        </button>
+      </div>
+      {isElectron && <p className="editor-inline-note">{t('editor.versionLocalHelp', 'For local recovery, choose Open File Location → Saved copies. This folder appears after Tradexa captures a Word save.')}</p>}
+      {history.status === 'loading' && <div className="editor-empty-note" role="status">{t('common.loading', 'Loading…')}</div>}
+      {history.status === 'error' && <div className="editor-empty-note" role="alert">{t('editor.versionHistoryFailed', 'Could not load the previous saves from the server. Try refreshing.')}</div>}
+      {history.status === 'ready' && history.versions.length === 0 && (
+        <div className="editor-empty-note" role="status">
+          {t('editor.versionHistoryEmpty', 'There are no previous server saves yet. When a new version replaces the current one, the previous version will appear here.')}
+        </div>
+      )}
+      {history.versions.length > 0 && (
+        <ul className="editor-doc-list editor-history-list">
+          {history.versions.slice(0, visibleVersions).map((version) => {
+            const date = formatVersionDate(version.savedAt, i18n.resolvedLanguage);
+            const label = t('editor.versionDownload', 'Download copy');
+            return (
+              <li key={version.id} className="editor-doc-row">
+                <div className="editor-doc-copy">
+                  {date
+                    ? <time className="editor-doc-name" dateTime={version.savedAt}>{date}</time>
+                    : <span className="editor-doc-name">{t('editor.versionDateUnknown', 'Save date unknown')}</span>}
+                  <span className="editor-inline-note"><bdi>{version.fileName}</bdi></span>
+                  {downloadFailed === version.id && <span className="editor-inline-note" role="alert">{t('editor.versionDownloadFailed', 'Could not download this copy. Try again.')}</span>}
+                </div>
+                <div className="editor-doc-actions">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => downloadVersion(version)}
+                    disabled={downloading !== null}
+                    aria-label={[label, date, version.fileName].filter(Boolean).join(' — ')}
+                  >
+                    {downloading === version.id ? t('common.loading', 'Loading…') : label}
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {history.versions.length > visibleVersions && (
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm editor-history-more"
+          onClick={() => setVisibleVersions((visible) => visible + 10)}
+        >
+          {t('editor.versionShowOlder', 'Show older saves')}
+        </button>
+      )}
+    </section>
+  );
+}
+
 // ── Action buttons bar (shown above the translation panel) ───────────────────
 function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, userRole }) {
   const { t } = useTranslation();
-  const [translationStatus, setTranslationStatus] = useState('idle'); // idle | preparing | opening | watching
-  const [translationLastSaved, setTranslationLastSaved] = useState(null);
-  const watchHandlersRef = useRef(new Map());
-  const translationLocalCopyRef = useRef(null);
+  const [translationStatus, setTranslationStatus] = useState('idle');
+  const [syncState, setSyncState] = useState(null);
+  const [syncingManually, setSyncingManually] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [printing, setPrinting] = useState(null);
+  const printInProgress = useRef(false);
+  const historyId = `translation-history-${task.id}`;
 
-  const isElectron = !!window.electronAPI;
+  const isElectron = Boolean(window.electronAPI);
+  const isReception = userRole === 'reception';
+  const canPrint = isReception && Boolean(window.electronAPI?.printDocument);
   const hasOriginalFiles = originalFiles.length > 0;
-  const translationWatchKey = `task-${task.id}-translation`;
   const translationWorkspaceName = getTranslationWorkspaceName(task);
 
   useEffect(() => {
-    if (!isElectron) return undefined;
+    if (!isElectron || isReception) return undefined;
+    return subscribeToTranslationSync(task.id, setSyncState);
+  }, [isElectron, isReception, task.id]);
 
-    const cleanup = window.electronAPI.onFileChanged(({ taskId: watchKey, absPath, eventType }) => {
-      debugLog('info', 'editor:file-changed', {
-        watchKey,
-        absPath,
-        eventType,
-      });
-      const handler = watchHandlersRef.current.get(String(watchKey));
-      if (handler) {
-        Promise.resolve(handler()).catch((error) => {
-          debugLog('error', 'editor:file-sync-handler', {
-            watchKey,
-            error: serializeError(error),
-          });
-          addToast(error.message, 'error');
-        });
-      }
-    });
+  async function getCurrentOriginal(file) {
+    const latestTask = await api.getTask(task.id);
+    const latestFile = latestTask.files?.find((entry) => entry.file_type === 'original'
+      && (file.id ? entry.id === file.id : entry.file_path === file.file_path));
+    if (!latestFile?.file_path || latestFile.file_exists === false) {
+      throw new Error(t('editor.originalUnavailable', 'This original is no longer available on the server.'));
+    }
+    return latestFile;
+  }
 
-    return () => {
-      cleanup?.();
-      const activeWatchKeys = Array.from(watchHandlersRef.current.keys());
-      watchHandlersRef.current.clear();
-      activeWatchKeys.forEach((watchKey) => {
-        try {
-          window.electronAPI.unwatchFile(watchKey);
-        } catch (_) {}
-      });
-    };
-  }, [addToast, isElectron, task.client_id, task.id]);
+  async function getOriginalReference(file) {
+    const desktop = window.electronAPI;
+    const serverKey = getApiBaseUrl();
+    const baseTaskId = `original-${task.id}-${file.id || 'file'}`;
+    const snapshotId = `${baseTaskId}-${file.file_hash?.slice(0, 16) || 'unknown'}`;
+    const identity = { taskId: snapshotId, serverKey, fileName: file.file_name };
+    const existing = await desktop.getClientFile(identity);
+    if (existing?.error) throw new Error(existing.error);
+    if (existing?.exists && file.file_hash && existing.hash === file.file_hash) return existing;
 
-  useEffect(() => {
-    setTranslationStatus('idle');
-    setTranslationLastSaved(null);
-    translationLocalCopyRef.current = null;
-  }, [task.id]);
-
-  const saveClientBytes = useCallback(async ({ workspaceId, workspaceName, fileName, bytes }) => {
-    if (!isElectron) throw new Error('Desktop app is required to open local files');
-    const saved = await window.electronAPI.saveClientFile({
-      taskId: workspaceId,
-      workspaceName,
-      fileName,
+    const response = await apiFetch(`/files/${normalizeServerFilePath(file.file_path)}`);
+    if (!response.ok) throw new Error(`Could not download file (HTTP ${response.status})`);
+    const bytes = await response.arrayBuffer();
+    const saved = await desktop.saveClientFile({
+      ...identity,
+      // Keep any edits someone made to a reference copy, and open a fresh copy.
+      taskId: existing?.exists ? `${snapshotId}-${Date.now()}` : snapshotId,
       bytes,
+      expectedDownloadHash: file.file_hash || undefined,
+      expectedLocalHash: null,
     });
-    if (!saved?.ok) throw new Error(saved?.error || 'Could not save local working copy');
+    if (!saved?.ok) throw new Error(saved?.error || 'Could not save local reference copy');
     return saved;
-  }, [isElectron]);
-
-  const getLocalClientFile = useCallback(async ({ workspaceId, workspaceName, fileName }) => {
-    if (!isElectron) return null;
-    const result = await window.electronAPI.getClientFile({
-      taskId: workspaceId,
-      workspaceName,
-      fileName,
-    });
-    return result?.ok && result?.exists ? result : null;
-  }, [isElectron]);
-
-  const updateLocalFileMeta = useCallback(async ({
-    workspaceId,
-    workspaceName,
-    fileName,
-    serverHash,
-    syncedHash,
-    serverUploadedAt,
-    source,
-  }) => {
-    if (!isElectron || !window.electronAPI?.updateClientFileMeta) return null;
-
-    const result = await window.electronAPI.updateClientFileMeta({
-      taskId: workspaceId,
-      workspaceName,
-      fileName,
-      meta: {
-        serverHash: serverHash || syncedHash || null,
-        syncedHash: syncedHash || serverHash || null,
-        serverUploadedAt: serverUploadedAt || null,
-        lastSyncedAt: new Date().toISOString(),
-        source: source || 'unknown',
-      },
-    });
-
-    if (!result?.ok) {
-      throw new Error(result?.error || 'Could not update local file metadata');
-    }
-
-    return result.meta || null;
-  }, [isElectron]);
-
-  const cacheServerFile = useCallback(async (file, options = {}) => {
-    if (!file?.file_path) throw new Error('No file is available from the server');
-
-    const resp = await apiFetch(`/files/${normalizeServerFilePath(file.file_path)}`);
-    if (!resp.ok) throw new Error(`Could not download file from server (HTTP ${resp.status})`);
-
-    const bytes = await resp.arrayBuffer();
-    return saveClientBytes({
-      workspaceId: options.workspaceId ?? task.id,
-      workspaceName: options.workspaceName,
-      fileName: options.fileName ?? file.file_name,
-      bytes,
-    });
-  }, [saveClientBytes, task.id]);
-
-  const refreshServerFileCache = useCallback(async (file, options = {}) => {
-    const workspaceId = options.workspaceId ?? task.id;
-    const workspaceName = options.workspaceName;
-    const fileName = options.fileName ?? file?.file_name;
-    const downloaded = await cacheServerFile(file, { workspaceId, workspaceName, fileName });
-    await updateLocalFileMeta({
-      workspaceId,
-      workspaceName,
-      fileName,
-      serverHash: file?.file_hash || downloaded.hash || null,
-      syncedHash: downloaded.hash || file?.file_hash || null,
-      serverUploadedAt: file?.file_modified_at || file?.uploaded_at || null,
-      source: 'server-download',
-    });
-    return {
-      ...downloaded,
-      source: 'server-download',
-    };
-  }, [cacheServerFile, task.id, updateLocalFileMeta]);
-
-  const ensureFreshLocalServerFile = useCallback(async (file, options = {}) => {
-    const workspaceId = options.workspaceId ?? task.id;
-    const workspaceName = options.workspaceName;
-    const fileName = options.fileName ?? file?.file_name;
-    const serverHash = file?.file_hash || null;
-    const serverUploadedAt = file?.file_modified_at || file?.uploaded_at || null;
-
-    const existingLocalFile = await getLocalClientFile({ workspaceId, workspaceName, fileName });
-    if (!existingLocalFile) {
-      return refreshServerFileCache(file, { workspaceId, workspaceName, fileName });
-    }
-
-    const localHash = existingLocalFile.hash || null;
-    const meta = existingLocalFile.meta || {};
-    const lastKnownServerHash = meta.serverHash || meta.syncedHash || null;
-    const localDirty = Boolean(localHash && lastKnownServerHash && localHash !== lastKnownServerHash);
-    const serverChanged = Boolean(serverHash && lastKnownServerHash && serverHash !== lastKnownServerHash);
-    const localMatchesServer = Boolean(localHash && serverHash && localHash === serverHash);
-    const localLooksNewerThanServer = Boolean(localHash && serverHash && localHash !== serverHash)
-      && existingLocalFile.mtimeMs > parseTimeMs(serverUploadedAt) + 2000;
-
-    if (localMatchesServer) {
-      await updateLocalFileMeta({
-        workspaceId,
-        workspaceName,
-        fileName,
-        serverHash,
-        syncedHash: localHash,
-        serverUploadedAt,
-        source: 'local-cache-current',
-      });
-      return {
-        ...existingLocalFile,
-        source: 'local-cache-current',
-      };
-    }
-
-    if ((localDirty && !serverChanged) || localLooksNewerThanServer) {
-      return {
-        ...existingLocalFile,
-        source: 'local-cache-newer',
-      };
-    }
-
-    if (localHash && serverHash && localHash !== serverHash && window.electronAPI?.backupClientFile) {
-      const backup = await window.electronAPI.backupClientFile({
-        absPath: existingLocalFile.absPath,
-        reason: localDirty ? 'unsynced-local' : 'stale-local',
-      });
-      if (!backup?.ok) {
-        throw new Error(backup?.error || 'Could not create a safety backup of the local file');
-      }
-      addToast(
-        t(
-          'editor.originalBackupCreatedNotice',
-          'A stale local copy was backed up before the newest server file was restored.',
-        ),
-        'success',
-      );
-    }
-
-    return refreshServerFileCache(file, { workspaceId, workspaceName, fileName });
-  }, [addToast, getLocalClientFile, refreshServerFileCache, task.id, t, updateLocalFileMeta]);
-
-  const startWatching = useCallback(async ({
-    watchKey,
-    absPath,
-    fileName,
-    onSync,
-    onWatching,
-    onSynced,
-  }) => {
-    if (!isElectron || !absPath) return;
-    const normalizedKey = String(watchKey);
-    const watchResult = await window.electronAPI.watchFile(normalizedKey, absPath);
-    if (watchResult?.error) throw new Error(watchResult.error);
-    debugLog('info', 'editor:file-watch-start', {
-      watchKey: normalizedKey,
-      absPath,
-      fileName,
-    });
-    watchHandlersRef.current.set(normalizedKey, async () => {
-      debugLog('info', 'editor:file-watch-trigger', {
-        watchKey: normalizedKey,
-        absPath,
-        fileName,
-      });
-      await onSync();
-      const syncedAt = new Date();
-      onSynced?.(syncedAt);
-    });
-
-    onWatching?.();
-  }, [isElectron]);
-
-  const syncLocalTranslationCopy = useCallback(async (absPath, fileName, options = {}) => {
-    if (!isElectron || !absPath) return false;
-    debugLog('info', 'editor:sync-local-translation:start', {
-      absPath,
-      fileName,
-      taskId: task.id,
-    });
-    await syncPendingTranslationToServer(task.id);
-    if (options.refreshTask !== false) {
-      await onRefresh();
-    }
-    debugLog('info', 'editor:sync-local-translation:success', {
-      absPath,
-      fileName,
-      taskId: task.id,
-    });
-    return true;
-  }, [isElectron, onRefresh, task.id]);
-
-  const syncRememberedTranslationCopy = useCallback(async (fallbackFileName) => {
-    if (!isElectron) return false;
-
-    const remembered = translationLocalCopyRef.current;
-    const localCopy = remembered?.absPath
-      ? remembered
-      : await getLocalClientFile({
-          workspaceId: task.id,
-          workspaceName: translationWorkspaceName,
-          fileName: fallbackFileName,
-        });
-
-    if (!localCopy?.absPath) {
-      debugLog('info', 'editor:sync-local-translation:skipped', {
-        reason: 'no-local-copy',
-        fallbackFileName,
-        taskId: task.id,
-      });
-      return false;
-    }
-
-    translationLocalCopyRef.current = localCopy;
-    await syncLocalTranslationCopy(localCopy.absPath, localCopy.fileName || fallbackFileName);
-    return true;
-  }, [getLocalClientFile, isElectron, syncLocalTranslationCopy, task.id, translationWorkspaceName]);
+  }
 
   // ── Open in desktop editor ───────────────────────────────────────────────
   async function handleOpenInWord() {
@@ -339,69 +245,24 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     }
     setTranslationStatus('preparing');
     try {
-      const prepared = await api.prepareTranslation(task.id);
-      if (!prepared?.filePath) throw new Error('Could not prepare translation file');
-
       const localCopy = await ensureFreshTranslationLocalCopy({
         taskId: task.id,
         workspaceName: translationWorkspaceName,
-        prepared,
-        onRefreshTask: onRefresh,
-        onConflictBackup: (backupPath) => {
-          debugLog('warn', 'editor:translation-backup-created', {
-            taskId: task.id,
-            backupPath,
-          });
-          addToast(t('editor.backupCreatedNotice', 'A stale local copy was backed up before the latest server version was restored.'), 'success');
-        },
       });
-      translationLocalCopyRef.current = localCopy;
-      debugLog('info', 'editor:open-translation:local-copy', {
-        source: localCopy.source || 'unknown',
-        absPath: localCopy.absPath,
-        fileName: localCopy.fileName,
-      });
+      await watchTranslationWorkspace({ taskId: task.id, absPath: localCopy.absPath });
 
       setTranslationStatus('opening');
       const result = await window.electronAPI.openInWord(localCopy.absPath);
       if (result?.error) throw new Error(result.error);
 
       await onRefresh();
-      try {
-        await startWatching({
-          watchKey: translationWatchKey,
-          absPath: localCopy.absPath,
-          fileName: localCopy.fileName || prepared.fileName || `${task.client_name || 'translation'}.doc`,
-          onSync: async () => syncLocalTranslationCopy(
-            localCopy.absPath,
-            localCopy.fileName || prepared.fileName || `${task.client_name || 'translation'}.doc`,
-            { refreshTask: true },
-          ),
-          onWatching: () => setTranslationStatus('watching'),
-          onSynced: (syncedAt) => {
-            setTranslationLastSaved(syncedAt);
-            addToast(t('editor.translationSynced', 'Translation file synced to the server'), 'success');
-          },
-        });
-        addToast(t('editor.translationOpened', 'Translation file opened'), 'success');
-      } catch (watchError) {
-        debugLog('warn', 'editor:file-watch-unavailable', {
-          taskId: task.id,
-          error: serializeError(watchError),
-        });
-        setTranslationStatus('idle');
-        addToast(
-          import.meta.env.PROD
-            ? t('editor.liveSyncUnavailable', 'The file opened, but live sync is unavailable right now. Use Refresh to get the latest updates.')
-            : watchError.message,
-          import.meta.env.PROD ? 'warning' : 'error',
-        );
-      }
+      addToast(t('editor.translationOpened', 'Translation file opened'), 'success');
     } catch (err) {
       debugLog('error', 'editor:open-translation:error', {
         error: serializeError(err),
       });
       addToast(err.message, 'error');
+    } finally {
       setTranslationStatus('idle');
     }
   }
@@ -417,7 +278,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
       return;
     }
     try {
-      const localCopy = await ensureFreshLocalServerFile(file);
+      const localCopy = await getOriginalReference(await getCurrentOriginal(file));
       const result = await window.electronAPI.openInWord(localCopy.absPath);
       if (result?.error) throw new Error(result.error);
     } catch (err) {
@@ -425,44 +286,82 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     }
   }
 
-  async function handleDownloadServerFile(filePath, fileName) {
+  async function downloadServerFile({ file_path, file_name }) {
+    const response = await apiFetch(`/files/${normalizeServerFilePath(file_path)}`);
+    if (!response.ok) throw new Error(`Could not download file (HTTP ${response.status})`);
+    await triggerBrowserDownload(response, file_name);
+  }
+
+  async function handleDownloadOriginal(file) {
     try {
-      const response = await apiFetch(`/files/${normalizeServerFilePath(filePath)}`);
-      if (!response.ok) throw new Error(`Could not download file (HTTP ${response.status})`);
-      await triggerBrowserDownload(response, fileName);
+      await downloadServerFile(await getCurrentOriginal(file));
     } catch (error) {
       addToast(error.message, 'error');
     }
   }
 
   async function handleDownloadTranslation() {
-    if (!translatedFile) {
-      addToast(t('editor.noTranslation'), 'error');
-      return;
-    }
-
     try {
-      if (isElectron) {
-        try {
-          const synced = await syncRememberedTranslationCopy(translatedFile.file_name);
-          if (synced) {
-            setTranslationLastSaved(new Date());
-            debugLog('info', 'editor:download-translation:pre-sync', {
-              taskId: task.id,
-              fileName: translatedFile.file_name,
-            });
-          }
-        } catch (syncError) {
-          debugLog('error', 'editor:download-translation:pre-sync-error', {
-            error: serializeError(syncError),
-          });
-          addToast(`Sync warning: ${syncError.message}`, 'error');
-        }
-      }
-
-      await handleDownloadServerFile(translatedFile.file_path, translatedFile.file_name);
+      const latestTask = isElectron && !isReception
+        ? await syncPendingTranslationToServer(task.id)
+        : await api.getTask(task.id);
+      const latestFile = latestTask.files?.find((file) => file.file_type === 'translated');
+      if (!latestFile?.file_path) throw new Error(t('editor.noTranslation'));
+      await downloadServerFile(latestFile);
     } catch (error) {
       addToast(error.message, 'error');
+    }
+  }
+
+  async function handlePrint(file) {
+    if (!canPrint || printInProgress.current) return;
+    printInProgress.current = true;
+    setPrinting(file || 'translation');
+
+    try {
+      const latest = file
+        ? await getCurrentOriginal(file)
+        : (await api.getTask(task.id)).files?.find((entry) => entry.file_type === 'translated');
+      if (!latest?.file_path || latest.file_exists === false || !latest.file_hash) {
+        throw new Error(t('editor.printFileUnavailable', 'The current file could not be verified on the server.'));
+      }
+
+      const filePath = normalizeServerFilePath(latest.file_path).split('/').map(encodeURIComponent).join('/');
+      const response = await apiFetch(`/files/${filePath}`);
+      if (!response.ok) throw new Error(t('editor.printFileUnavailable', 'The current file could not be verified on the server.'));
+
+      const result = await window.electronAPI.printDocument({
+        fileName: latest.file_name,
+        bytes: await response.arrayBuffer(),
+        expectedHash: latest.file_hash,
+      });
+      if (!result?.ok) {
+        throw new Error(result?.error || t('editor.printFailed', 'Could not open the document for printing.'));
+      }
+      if (result.mode === 'viewer') {
+        addToast(t('editor.printViewerHelp', {
+          shortcut: window.electronAPI.platform === 'darwin' ? '⌘+P' : 'Ctrl+P',
+          defaultValue: 'The document opened in a viewer. Press {{shortcut}} there to print.',
+        }), 'info');
+      }
+    } catch (error) {
+      addToast(error.message || t('editor.printFailed', 'Could not open the document for printing.'), 'error');
+    } finally {
+      printInProgress.current = false;
+      setPrinting(null);
+    }
+  }
+
+  async function handleSyncNow() {
+    setSyncingManually(true);
+    try {
+      await syncPendingTranslationToServer(task.id);
+      await onRefresh();
+      addToast(t('editor.syncUpToDate', 'All saved Word changes are up to date on the server.'), 'success');
+    } catch (error) {
+      addToast(error.message, 'error');
+    } finally {
+      setSyncingManually(false);
     }
   }
 
@@ -477,24 +376,26 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     }
 
     try {
-      const localCopy = translationLocalCopyRef.current?.folderPath
-        ? translationLocalCopyRef.current
-        : await ensureFreshTranslationLocalCopy({
-            taskId: task.id,
-            workspaceName: translationWorkspaceName,
-            prepared: await api.prepareTranslation(task.id),
-            onRefreshTask: onRefresh,
-            onConflictBackup: (backupPath) => {
-              debugLog('warn', 'editor:translation-backup-created', {
-                taskId: task.id,
-                backupPath,
-              });
-              addToast(t('editor.backupCreatedNotice', 'A stale local copy was backed up before the latest server version was restored.'), 'success');
-            },
-          });
-
-      translationLocalCopyRef.current = localCopy;
-
+      let localCopy;
+      let recoveryError;
+      try {
+        localCopy = await ensureFreshTranslationLocalCopy({
+          taskId: task.id,
+          workspaceName: translationWorkspaceName,
+        });
+        await watchTranslationWorkspace({ taskId: task.id, absPath: localCopy.absPath });
+      } catch (error) {
+        // Keep the working file accessible for recovery even if the server
+        // cannot currently confirm it or a conflict prevents opening for edit.
+        recoveryError = error;
+        localCopy ||= await window.electronAPI.getClientFile({
+          taskId: task.id,
+          workspaceName: translationWorkspaceName,
+          serverKey: getApiBaseUrl(),
+          fileName: translatedFile.file_name,
+        });
+        if (!localCopy?.ok) throw recoveryError;
+      }
       if (!localCopy?.folderPath) {
         throw new Error(t('editor.openFileLocationFailed'));
       }
@@ -502,7 +403,11 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
       const result = await window.electronAPI.openFolder(localCopy.folderPath);
       if (result?.error) throw new Error(result.error);
 
-      addToast(t('editor.openFileLocationSuccess'), 'success');
+      if (recoveryError) {
+        addToast(t('editor.recoveryFolderOpened', 'The local file is available for recovery, but server sync could not be confirmed.'), 'warning');
+      } else {
+        addToast(t('editor.openFileLocationSuccess'), 'success');
+      }
     } catch (error) {
       addToast(error.message || t('editor.openFileLocationFailed'), 'error');
     }
@@ -519,23 +424,41 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
     || (!hasOriginalFiles && !translatedFile);
 
   const suggestedTranslationFileName = `${task.client_name || 'translation'}.doc`;
-  const lastSyncTime = formatSyncTime(translationLastSaved);
-  const translationSyncCopy = translationStatus === 'watching'
-    ? `${t('editor.syncActive', 'Live sync is active')}${lastSyncTime ? ` - ${t('editor.syncLastAt', { time: lastSyncTime, defaultValue: `Last sync at ${lastSyncTime}` })}` : ''}`
-    : translatedFile
-      ? t('editor.syncReadyOnServer', 'The translation file is ready on the server.')
-      : hasOriginalFiles
-        ? t('editor.syncWillBeCreated', 'A working translation file will be created for this task.')
-        : t('editor.syncNeedsOriginals', 'Upload originals before creating a translation file.');
+  const lastSyncTime = formatSyncTime(syncState?.savedAt);
+  const isSaving = syncingManually || syncState?.status === 'saving';
+  const hasSyncError = syncState?.status === 'error';
+  const syncErrorMessage = typeof syncState?.error === 'string' ? syncState.error : syncState?.error?.message;
+  const isWatching = syncState?.status === 'watching' || syncState?.status === 'saved';
+  const translationSyncCopy = isReception
+    ? translatedFile ? t('editor.syncReadyOnServer', 'The translation file is ready on the server.') : t('editor.noTranslation')
+    : isSaving
+      ? t('editor.syncSaving', 'Saving Word changes to the server…')
+      : hasSyncError
+        ? t('editor.syncError', 'The latest changes have not synced. Your local file is still on this computer.')
+        : lastSyncTime
+          ? t('editor.syncSavedAt', { time: lastSyncTime, defaultValue: 'Saved to the server at {{time}}' })
+          : isWatching
+            ? t('editor.syncWaitingForWord', 'Save in Word (Ctrl+S) to sync changes to the server.')
+            : translatedFile
+              ? t('editor.syncReadyOnServer', 'The translation file is ready on the server.')
+              : hasOriginalFiles
+                ? t('editor.syncWillBeCreated', 'A working translation file will be created for this task.')
+                : t('editor.syncNeedsOriginals', 'Upload originals before creating a translation file.');
 
-  const translationHelpCopy = originalFiles.length > 1
+  const translationHelpCopy = isReception
+    ? t('editor.receptionTranslationHelp', 'Use the latest translation saved on the server.')
+    : originalFiles.length > 1
     ? t('editor.translationWorkspaceHelpMany', 'This task has multiple originals. Keep them separate below and work inside one translation file.')
     : t('editor.translationWorkspaceHelpSingle', 'Open the task translation file in your document editor and save there. The app uploads each save back to the server.');
-  const translatedStatusLabel = translationStatus === 'watching'
-    ? t('editor.statusLive', 'Live sync')
-    : translatedFile
-      ? t('editor.statusReady', 'Ready')
-      : t('editor.statusPending', 'Pending');
+  const translatedStatusLabel = isSaving
+    ? t('common.saving')
+    : hasSyncError
+      ? t('editor.statusSyncFailed', 'Sync failed')
+      : isWatching
+        ? t('editor.statusLive', 'Live sync')
+        : translatedFile
+          ? t('editor.statusReady', 'Ready')
+          : t('editor.statusPending', 'Pending');
   const originalFilesTitle = originalFiles.length === 1
     ? t('editor.originalDocumentsOne', '1 original file')
     : t('editor.originalDocumentsMany', { count: originalFiles.length, defaultValue: '{{count}} original files' });
@@ -550,7 +473,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
               <h3>{t('editor.translationWorkspaceTitle', 'One working translation file')}</h3>
               <p>{translationHelpCopy}</p>
             </div>
-            <span className={`editor-status-chip${translationStatus === 'watching' ? ' is-live' : ''}`}>
+            <span className={`editor-status-chip${isWatching && !isSaving ? ' is-live' : ''}`}>
               {translatedStatusLabel}
             </span>
           </div>
@@ -561,7 +484,10 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
                 <div className="editor-status-row">
                   <div className="editor-status-copy">
                     <strong>{capitalizeFirst(translatedFile?.file_name || suggestedTranslationFileName)}</strong>
-                    <span>{translationSyncCopy}</span>
+                    <span role="status">
+                      {translationSyncCopy}
+                      {hasSyncError && !isSaving && syncErrorMessage ? ` ${syncErrorMessage}` : ''}
+                    </span>
                   </div>
                   {translatedFile && (
                     <span className="editor-doc-tag">{getExt(translatedFile.file_name).toUpperCase()}</span>
@@ -577,7 +503,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
               </div>
 
               <div className="editor-action-list">
-                {userRole !== 'reception' && (
+                {!isReception && (
                   <button
                     className="btn btn-primary editor-action-btn"
                     onClick={handleOpenInWord}
@@ -589,22 +515,56 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
 
                 {translatedFile && (
                   <>
+                    {canPrint && (
+                      <button
+                        type="button"
+                        className="btn btn-primary editor-action-btn"
+                        onClick={() => handlePrint()}
+                        disabled={printing !== null}
+                      >
+                        {printing === 'translation' ? t('common.loading') : t('editor.printTranslation', 'Print translation')}
+                      </button>
+                    )}
+                    {isElectron && !isReception && (
+                      <button
+                        className="btn btn-ghost editor-action-btn"
+                        onClick={handleSyncNow}
+                        disabled={isSaving}
+                      >
+                        {t('editor.translationSyncNow', 'Sync Word saves now')}
+                      </button>
+                    )}
                     <button
                       className="btn btn-ghost editor-action-btn"
                       onClick={handleDownloadTranslation}
+                      disabled={isSaving}
                     >
                       {t('editor.downloadTranslation')}
                     </button>
-                    <button
-                      className="btn btn-ghost editor-action-btn"
-                      onClick={handleOpenTranslationLocation}
-                    >
-                      {t('editor.openFileLocation')}
-                    </button>
+                    {!isReception && (
+                      <button
+                        className="btn btn-ghost editor-action-btn"
+                        onClick={handleOpenTranslationLocation}
+                      >
+                        {t('editor.openFileLocation')}
+                      </button>
+                    )}
                   </>
                 )}
+                <button
+                  type="button"
+                  className="btn btn-ghost editor-action-btn"
+                  onClick={() => setHistoryOpen((open) => !open)}
+                  aria-expanded={historyOpen}
+                  aria-controls={historyId}
+                >
+                  {t('editor.versionHistory', 'Previous saves')}
+                </button>
               </div>
             </aside>
+          </div>
+          <div id={historyId} hidden={!historyOpen}>
+            {historyOpen && <TranslationVersionHistory taskId={task.id} isElectron={isElectron && !isReception} />}
           </div>
         </section>
 
@@ -613,7 +573,9 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
             <div>
               <p className="editor-panel-kicker">{t('editor.originalDocumentsKicker', 'Original documents')}</p>
               <h3>{originalFilesTitle}</h3>
-              <p>{t('editor.originalDocumentsHelp', 'Open any source document directly, or download it if you only need to review the file.')}</p>
+              {!isReception && (
+                <p>{t('editor.originalReferenceHelp', 'Original files are for reference. Make and save your changes in the translation file.')}</p>
+              )}
             </div>
           </div>
 
@@ -639,6 +601,17 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
                     </div>
 
                     <div className="editor-doc-actions">
+                      {canPrint && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => handlePrint(file)}
+                          disabled={printing !== null}
+                          aria-label={t('editor.printNamedDocument', { name: file.file_name, defaultValue: 'Print {{name}}' })}
+                        >
+                          {printing === file ? t('common.loading') : t('editor.print', 'Print')}
+                        </button>
+                      )}
                       <button
                         className="btn btn-ghost btn-sm"
                         onClick={() => handleOpenOriginal(file)}
@@ -648,7 +621,7 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
                       </button>
                       <button
                         className="btn btn-ghost btn-sm"
-                        onClick={() => handleDownloadServerFile(file.file_path, file.file_name)}
+                        onClick={() => handleDownloadOriginal(file)}
                       >
                         {t('common.download', 'Download')}
                       </button>
@@ -663,41 +636,70 @@ function ActionBar({ task, originalFiles, translatedFile, onRefresh, addToast, u
         </section>
       </div>
 
-      <div className="editor-workflow-note">
-        <strong>{t('editor.workflowTitle', 'How this page works')}</strong>
-        <span>{t('editor.workflowNote', 'The originals stay separate, while the task uses one translation file named after the client. Keep the desktop app running while saving in your document editor so each save can sync back to the server.')}</span>
-      </div>
+      {!isReception && (
+        <div className="editor-workflow-note">
+          <strong>{t('editor.workflowTitle', 'How this page works')}</strong>
+          <span>{t('editor.workflowNote', 'The originals stay separate, while the task uses one translation file named after the client. Keep the desktop app running while saving in your document editor so each save can sync back to the server.')}</span>
+        </div>
+      )}
     </div>
   );
 }
 
 // ── Main EditorPage ───────────────────────────────────────────────────────────
 export default function EditorPage() {
-  const { id }   = useParams();
+  const { id } = useParams();
+  return <EditorTaskPage key={id} id={id} />;
+}
+
+function EditorTaskPage({ id }) {
   const { t }    = useTranslation();
   const { user } = useAuth();
-  const { addToast } = useSocket();
+  const { addToast, subscribe } = useSocket();
   const navigate = useNavigate();
 
   const [task, setTask]       = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [submittingReview, setSubmittingReview] = useState(false);
+  const [changingWorkState, setChangingWorkState] = useState(false);
+  const currentRequest = useRef(0);
+  const mounted = useRef(false);
 
-  const fetchTask = useCallback(async () => {
+  const fetchTask = useCallback(async ({ redirectOnError = false } = {}) => {
+    if (!mounted.current) return null;
+    const request = ++currentRequest.current;
     try {
       const data = await api.getTask(id);
+      if (request !== currentRequest.current) return null;
       setTask(data);
       return data;
-    } catch {
-      navigate('/tasks');
+    } catch (error) {
+      if (request === currentRequest.current) {
+        if (redirectOnError) navigate('/tasks');
+        else addToast(error.message || t('common.loadError'), 'error');
+      }
       return null;
     } finally {
-      setLoading(false);
+      if (request === currentRequest.current) setLoading(false);
     }
-  }, [id, navigate]);
+  }, [addToast, id, navigate, t]);
 
-  useEffect(() => { fetchTask(); }, [fetchTask]);
+  useEffect(() => {
+    mounted.current = true;
+    fetchTask({ redirectOnError: true });
+    return () => {
+      mounted.current = false;
+      currentRequest.current++;
+    };
+  }, [fetchTask]);
+
+  useEffect(() => {
+    if (user?.role !== 'reception') return undefined;
+    return subscribe('task_updated', ({ taskId }) => {
+      if (String(taskId) === String(id)) fetchTask();
+    });
+  }, [fetchTask, id, subscribe, user?.role]);
 
   async function handleSubmitForReview() {
     setSubmittingReview(true);
@@ -712,10 +714,27 @@ export default function EditorPage() {
     }
   }
 
+  async function handleChangeWorkState() {
+    if (changingWorkState) return;
+    const resuming = task.status === 'paused';
+    setChangingWorkState(true);
+    try {
+      if (resuming) await api.resumeTask(id);
+      else await api.pauseTask(id);
+      await fetchTask();
+      addToast(resuming ? t('tasks.taskResumed', 'Translation resumed') : t('tasks.taskPaused', 'Translation paused'), 'success');
+    } catch (error) {
+      addToast(error.message, 'error');
+      await fetchTask();
+    } finally {
+      setChangingWorkState(false);
+    }
+  }
+
   async function handleRefresh() {
     setRefreshing(true);
     try {
-      await refreshTranslationWorkspace(id);
+      if (user?.role !== 'reception') await refreshTranslationWorkspace(id);
       const refreshedTask = await fetchTask();
       if (refreshedTask) {
         addToast(t('editor.workspaceRefreshed', 'Workspace refreshed with the latest task and file data'), 'success');
@@ -732,9 +751,12 @@ export default function EditorPage() {
 
   const originalFiles  = task.files?.filter(f => f.file_type === 'original') || [];
   const translatedFile = task.files?.find(f => f.file_type === 'translated');
+  const isReception = user?.role === 'reception';
   const isAssignedWorker = ['admin', 'translator', 'senior'].includes(user?.role)
     && Number(task.assigned_to) === Number(user?.id);
   const canAdminSubmit = user?.role === 'admin' && ['assigned', 'in_progress', 'returned'].includes(task.status);
+  const canChangeWorkState = (isAssignedWorker || user?.role === 'admin')
+    && ['in_progress', 'paused'].includes(task.status);
 
   // Back destination depends on role
   const backPath = user?.role === 'senior' ? `/tasks/${id}` : `/tasks/${id}`;
@@ -749,7 +771,7 @@ export default function EditorPage() {
               ← {t('common.back')}
             </button>
             <span className="topbar-title">
-              {t('editor.pageTitle', 'Editor')} — #{String(task.id).padStart(4,'0')} {capitalizeFirst(task.client_name)}
+              {isReception ? t('editor.receptionTitle', 'Documents and printing') : t('editor.pageTitle', 'Editor')} — #{String(task.id).padStart(4,'0')} {capitalizeFirst(task.client_name)}
             </span>
           </div>
           <div className="editor-pair-badge">
@@ -765,11 +787,20 @@ export default function EditorPage() {
           >
             ↻ {refreshing ? t('common.loading') : t('common.refresh')}
           </button>
+          {canChangeWorkState && (
+            <button
+              className={task.status === 'paused' ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
+              onClick={handleChangeWorkState}
+              disabled={changingWorkState || submittingReview}
+            >
+              {task.status === 'paused' ? t('tasks.resumeTask', 'Resume translation') : t('tasks.pauseTask', 'Pause translation')}
+            </button>
+          )}
           {(isAssignedWorker && task.status === 'in_progress') || canAdminSubmit ? (
             <button
               className="btn btn-primary btn-submit-review"
               onClick={handleSubmitForReview}
-              disabled={submittingReview}
+              disabled={submittingReview || changingWorkState}
             >
               {submittingReview ? t('common.saving') : t('tasks.submitForReview')}
             </button>
@@ -781,9 +812,21 @@ export default function EditorPage() {
         <section className="editor-command-surface">
           <div className="editor-command-header">
             <div>
-              <p className="editor-command-kicker">{t('editor.commandKicker', 'Translation command desk')}</p>
-              <h2>{t('editor.commandTitle', 'Work on the files without exposing server folders')}</h2>
-              <span>{t('editor.commandLead', 'Only actions and sync status are shown here. The client downloads a safe local copy before opening the document editor.')}</span>
+              {isReception ? (
+                <>
+                  <p className="editor-command-kicker">{t('tasks.files', 'Files')}</p>
+                  <h2>{t('editor.receptionTitle', 'Documents and printing')}</h2>
+                  <span>{window.electronAPI?.printDocument
+                    ? t('editor.receptionPrintHelp', 'Print or download the originals and the latest translation saved on the server.')
+                    : t('editor.printDesktopOnly', 'Open this page in the desktop app to print, or download the documents here.')}</span>
+                </>
+              ) : (
+                <>
+                  <p className="editor-command-kicker">{t('editor.commandKicker', 'Translation command desk')}</p>
+                  <h2>{t('editor.commandTitle', 'Work on the files without exposing server folders')}</h2>
+                  <span>{t('editor.commandLead', 'Only actions and sync status are shown here. The client downloads a safe local copy before opening the document editor.')}</span>
+                </>
+              )}
             </div>
             <div className="editor-task-badge">{t(`status.${task.status}`, capitalizeFirst(task.status?.replace(/_/g, ' ') || 'task'))}</div>
           </div>

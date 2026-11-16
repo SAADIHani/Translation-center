@@ -14,6 +14,7 @@ import {
   ensureFreshTranslationLocalCopy,
   getTranslationWorkspaceName,
   normalizeServerFilePath,
+  watchTranslationWorkspace,
 } from '../utils/translationWorkspace';
 
 import { isValidPhoneNumber } from '../utils/phone';
@@ -235,21 +236,14 @@ export default function ClientsPage() {
     }
 
     try {
-      const prepared = await api.prepareTranslation(task.id);
-      const fileName = prepared.fileName || `${task.client_name || 'translation'}.doc`;
-      const workspaceName = getTranslationWorkspaceName(task);
-
       if (window.electronAPI) {
         const localCopy = await ensureFreshTranslationLocalCopy({
           taskId: task.id,
-          workspaceName,
-          prepared,
-          onConflictBackup: () => {
-            addToast(t('editor.backupCreatedNotice', 'A stale local copy was backed up before the latest server version was restored.'), 'success');
-          },
+          workspaceName: getTranslationWorkspaceName(task),
         });
         const absPath = localCopy?.absPath;
         if (!absPath) throw new Error(t('editor.openFileLocationFailed', 'Could not prepare the local translation file'));
+        await watchTranslationWorkspace({ taskId: task.id, absPath });
 
         const result = await window.electronAPI.openInWord(absPath);
         if (result?.error) throw new Error(result.error);
@@ -257,6 +251,8 @@ export default function ClientsPage() {
         return;
       }
 
+      const prepared = await api.prepareTranslation(task.id);
+      const fileName = prepared.fileName || `${task.client_name || 'translation'}.doc`;
       const response = await apiFetch(`/files/${normalizeServerFilePath(prepared.filePath)}`);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const blob = await response.blob();

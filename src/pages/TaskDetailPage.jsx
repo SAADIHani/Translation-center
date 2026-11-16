@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
@@ -20,9 +20,13 @@ import {
   buildDocumentTypeGroups,
   createEmptyDocumentEntry,
   getExpandedDocumentUploadEntries,
-  getFilledDocumentEntries,
   hasPartialDocumentEntry,
 } from '../utils/documentTypes';
+import {
+  getOversizedOriginalFile,
+  removeUploadedOriginalFiles,
+  uploadOriginalBatches,
+} from '../utils/originalUploads';
 import {
   formatDeadlineForDateInput,
   formatDeadlineForDisplay,
@@ -75,6 +79,78 @@ function TrashIcon() {
   );
 }
 
+function parsePaymentAmount(value) {
+  const normalized = String(value)
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+    .replace(/[\s\u066c]/g, '')
+    .replace(/[،,٫]/g, '.');
+  if (!/^\d+(?:\.\d+)?$/.test(normalized)) return NaN;
+  return Number(normalized);
+}
+
+function ValidationNoteCard({ task, canEdit, busy, onSave }) {
+  const { t, i18n } = useTranslation();
+  const [draft, setDraft] = useState(null);
+  const savedNote = task.validation_note || '';
+  const value = draft ?? savedNote;
+  const titleId = `validation-note-title-${task.id}`;
+  const helpId = `validation-note-help-${task.id}`;
+  const editedAt = task.validation_note_updated_at
+    ? new Date(task.validation_note_updated_at).toLocaleString(i18n.resolvedLanguage)
+    : '';
+
+  async function saveNote(note) {
+    if (!canEdit || busy || note === savedNote) return;
+    if (await onSave(note)) setDraft(null);
+  }
+
+  return (
+    <section className="card" aria-labelledby={titleId}>
+      <div className="card-title" id={titleId}>{t('tasks.validationNote')}</div>
+      {canEdit ? (
+        <form onSubmit={(event) => { event.preventDefault(); saveNote(value.trim()); }}>
+          <p id={helpId} style={{ color: 'var(--text-2)', fontSize: 13, marginBottom: 10 }}>
+            {t('tasks.validationNoteHelp')}
+          </p>
+          <textarea
+            className="input"
+            aria-labelledby={titleId}
+            aria-describedby={helpId}
+            rows={3}
+            maxLength={2000}
+            value={value}
+            placeholder={t('tasks.validationNotePlaceholder')}
+            onChange={(event) => setDraft(event.target.value)}
+            style={{ resize: 'vertical' }}
+            dir="auto"
+            disabled={busy}
+          />
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+            <button className="btn btn-primary btn-sm" type="submit" disabled={busy || value.trim() === savedNote}>
+              {t('tasks.validationNoteSave')}
+            </button>
+            {savedNote && (
+              <button className="btn btn-ghost btn-sm" type="button" onClick={() => saveNote('')} disabled={busy}>
+                {t('tasks.validationNoteClear')}
+              </button>
+            )}
+          </div>
+        </form>
+      ) : (
+        <p dir="auto" style={{ color: savedNote ? 'var(--text-1)' : 'var(--text-3)', fontSize: 13, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+          {savedNote || t('tasks.validationNoteEmpty')}
+        </p>
+      )}
+      {savedNote && (task.validation_note_by_name || editedAt) && (
+        <p style={{ color: 'var(--text-3)', fontSize: 12, marginTop: 8 }}>
+          {[task.validation_note_by_name, editedAt].filter(Boolean).join(' · ')}
+        </p>
+      )}
+    </section>
+  );
+}
+
 export default function TaskDetailPage() {
   const { id } = useParams();
   const { t } = useTranslation();
@@ -95,6 +171,7 @@ export default function TaskDetailPage() {
   const [editingPaymentId, setEditingPaymentId] = useState(null);
   const [paymentEditAmount, setPaymentEditAmount] = useState('');
   const [paymentEditNote, setPaymentEditNote] = useState('');
+  const [paymentPendingDeletionId, setPaymentPendingDeletionId] = useState(null);
   const [editingOriginalFile, setEditingOriginalFile] = useState(null);
   const [originalFileEditForm, setOriginalFileEditForm] = useState({ category_key: '', document_type_id: '' });
   const [originalFileEditError, setOriginalFileEditError] = useState('');
@@ -132,6 +209,9 @@ export default function TaskDetailPage() {
   });
   const [documentCatalog, setDocumentCatalog] = useState({ categories: [], items: [] });
   const [originalDocumentEntries, setOriginalDocumentEntries] = useState([createEmptyDocumentEntry()]);
+  const [originalUploadProgress, setOriginalUploadProgress] = useState(null);
+  const [originalUploadError, setOriginalUploadError] = useState(null);
+  const uploadingOriginals = useRef(false);
   const minDeadlineDate = getTodayDateInputValue();
   const documentTypesByCategory = useMemo(
     () => buildDocumentTypeGroups(documentCatalog),
@@ -153,13 +233,13 @@ export default function TaskDetailPage() {
     writeTaskEditDraft(id, editForm);
   }, [showEditModal, id, editForm]);
 
-  const fetchTask = useCallback(async () => {
+  const fetchTask = useCallback(async ({ stayOnError = false } = {}) => {
     try {
       const data = await api.getTask(id);
       setTask(data);
       return data;
-    } catch {
-      navigate('/tasks');
+    } catch (error) {
+      if (!stayOnError || error.status === 404 || error.status === 403) navigate('/tasks');
       return null;
     } finally {
       setLoading(false);
@@ -179,9 +259,11 @@ export default function TaskDetailPage() {
 
   // Refresh on socket events for this specific task
   useEffect(() => {
-    const handler = (data) => { if (String(data.taskId) === String(id)) fetchTask(); };
-    const events = ['task_assigned', 'task_updated', 'task_submitted', 'task_claimed', 'task_validated', 'task_returned', 'task_deleted'];
-    const unsubs = events.map(ev => subscribe(ev, handler));
+    const events = ['task_assigned', 'task_updated', 'task_submitted', 'task_claimed', 'task_validated', 'task_returned', 'task_deleted', 'overdue_alert'];
+    const unsubs = events.map((eventName) => subscribe(eventName, (data) => {
+      if (eventName === 'task_updated' && uploadingOriginals.current) return;
+      if (String(data.taskId) === String(id)) fetchTask({ stayOnError: true });
+    }));
     return () => unsubs.forEach(fn => fn());
   }, [id, fetchTask, subscribe]);
 
@@ -217,7 +299,11 @@ export default function TaskDetailPage() {
   }
 
   async function handleConfirmPayment() {
-    const amount = parseFloat(confirmAmount) || task.advance_amount;
+    const amount = confirmAmount.trim() ? parsePaymentAmount(confirmAmount) : Number(task.advance_amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      addToast(t('tasks.validPaymentRequired'), 'error');
+      return;
+    }
     const ok = await doAction(() => api.confirmPayment(id, amount, capitalizeFirst(paymentNote.trim())), t('tasks.paymentConfirmed'));
     if (ok) {
       setShowPaymentModal(false);
@@ -227,8 +313,8 @@ export default function TaskDetailPage() {
   }
 
   async function handleAddPayment() {
-    const amount = parseFloat(extraPaymentAmount);
-    if (!amount || amount <= 0) { addToast(t('tasks.validPaymentRequired'), 'error'); return; }
+    const amount = parsePaymentAmount(extraPaymentAmount);
+    if (!Number.isFinite(amount) || amount <= 0) { addToast(t('tasks.validPaymentRequired'), 'error'); return; }
     const ok = await doAction(() => api.addTaskPayment(id, amount, capitalizeFirst(extraPaymentNote.trim())), t('tasks.additionalPaymentAdded'));
     if (ok) {
       setShowPaymentModal(false);
@@ -249,18 +335,20 @@ export default function TaskDetailPage() {
     setPaymentNote('');
     setExtraPaymentAmount('');
     setExtraPaymentNote('');
+    setPaymentPendingDeletionId(null);
     resetPaymentEditor();
   }
 
   function openPaymentEditor(payment) {
+    setPaymentPendingDeletionId(null);
     setEditingPaymentId(payment.id);
-    setPaymentEditAmount(String(payment.amount || ''));
+    setPaymentEditAmount(String(payment.amount ?? ''));
     setPaymentEditNote(payment.note || '');
   }
 
   async function handleUpdatePayment(payment) {
-    const amount = parseFloat(paymentEditAmount);
-    if (!amount || amount <= 0) {
+    const amount = parsePaymentAmount(paymentEditAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
       addToast(t('tasks.validPaymentRequired'), 'error');
       return;
     }
@@ -275,17 +363,13 @@ export default function TaskDetailPage() {
   }
 
   async function handleDeletePayment(payment) {
-    const amountLabel = `${(payment.amount || 0).toLocaleString()} ${currency}`;
-    if (!window.confirm(t('tasks.deletePaymentConfirm', { amount: amountLabel, defaultValue: `Delete the payment of ${amountLabel}?` }))) {
-      return;
-    }
-
     const ok = await doAction(
       () => api.deleteTaskPayment(id, payment.id),
       t('tasks.paymentDeleted', 'Payment deleted'),
     );
-    if (ok && editingPaymentId === payment.id) {
-      resetPaymentEditor();
+    if (ok) {
+      setPaymentPendingDeletionId(null);
+      if (editingPaymentId === payment.id) resetPaymentEditor();
     }
   }
 
@@ -299,6 +383,14 @@ export default function TaskDetailPage() {
 
   function handleStart() {
     doAction(() => api.startTask(id), t('tasks.taskStarted'));
+  }
+
+  function handlePause() {
+    doAction(() => api.pauseTask(id), t('tasks.taskPaused', 'Translation paused'));
+  }
+
+  function handleResume() {
+    doAction(() => api.resumeTask(id), t('tasks.taskResumed', 'Translation resumed'));
   }
 
   function handleRework() {
@@ -315,6 +407,13 @@ export default function TaskDetailPage() {
 
   function handleApprove() {
     doAction(() => api.approveTask(id), t('tasks.taskApproved'));
+  }
+
+  function handleSaveValidationNote(note) {
+    return doAction(
+      () => api.updateValidationNote(id, note),
+      t(note ? 'tasks.validationNoteSaved' : 'tasks.validationNoteCleared'),
+    );
   }
 
   async function handleComplete() {
@@ -522,12 +621,13 @@ export default function TaskDetailPage() {
   if (loading) return <div className="empty-state"><p>{t('common.loading')}</p></div>;
   if (!task) return null;
 
-  const isOverdue = task.deadline && new Date(task.deadline) < new Date() && !['completed', 'cancelled'].includes(task.status);
+  const deadlineUrgency = task.deadline_urgency;
   const isAdmin      = user.role === 'admin';
   const isTranslator = user.role === 'translator';
   const isSenior     = user.role === 'senior';
   const isReviewController = isSenior || isAdmin;
   const isAdminOrReception = canAccessFinance(user.role);
+  const canEditValidationNote = isAdmin || (isSenior && Number(task.validated_by) === Number(user.id));
   const canManageTaskFiles = isAdminOrReception || isSenior;
   const isAssignedWorker = (isTranslator || isSenior || isAdmin) && Number(task.assigned_to) === Number(user.id);
   const canAdminTakeOverWork = isAdmin;
@@ -536,10 +636,10 @@ export default function TaskDetailPage() {
 
   // History entries visible per role
   const TRANSLATOR_HISTORY_STATUSES = new Set([
-    'assigned', 'in_progress', 'in_review', 'validating', 'validated', 'completed', 'returned', 'cancelled',
+    'assigned', 'in_progress', 'paused', 'in_review', 'validating', 'validated', 'completed', 'returned', 'cancelled',
   ]);
   const SENIOR_HISTORY_STATUSES = new Set([
-    'assigned', 'in_progress', 'in_review', 'validating', 'validated', 'completed', 'returned', 'cancelled',
+    'assigned', 'in_progress', 'paused', 'in_review', 'validating', 'validated', 'completed', 'returned', 'cancelled',
   ]);
 
   const visibleHistory = (() => {
@@ -561,7 +661,7 @@ export default function TaskDetailPage() {
     && !['completed', 'cancelled'].includes(task.status)
     && (task.status === 'received' || Boolean(task.advance_confirmed));
   const canAssignWorker = (isAdminOrReception || isSenior)
-    && ['advance_paid', 'assigned', 'in_progress', 'returned'].includes(task.status);
+    && ['advance_paid', 'assigned', 'in_progress', 'paused', 'returned'].includes(task.status);
   const canCancelTask = isAdminOrReception && !['completed', 'cancelled'].includes(task.status);
   const quickFacts = [
     { label: t('tasks.assignedTo'), value: capitalizeFirst(task.assigned_to_name || t('tasks.unassigned')) },
@@ -571,16 +671,19 @@ export default function TaskDetailPage() {
   ];
 
   function updateOriginalDocumentEntry(index, patch) {
+    setOriginalUploadError(null);
     setOriginalDocumentEntries((current) => current.map((entry, entryIndex) => (
       entryIndex === index ? { ...entry, ...patch } : entry
     )));
   }
 
   function addOriginalDocumentEntry() {
+    setOriginalUploadError(null);
     setOriginalDocumentEntries((current) => [...current, createEmptyDocumentEntry()]);
   }
 
   function removeOriginalDocumentEntry(index) {
+    setOriginalUploadError(null);
     setOriginalDocumentEntries((current) => (
       current.length === 1
         ? [createEmptyDocumentEntry()]
@@ -632,8 +735,10 @@ export default function TaskDetailPage() {
   }
 
   async function handleUploadOriginals() {
-    const filledEntries = getFilledDocumentEntries(originalDocumentEntries);
-    if (filledEntries.length === 0) {
+    if (actionLoading || uploadingOriginals.current) return;
+    setOriginalUploadError(null);
+    const expandedEntries = getExpandedDocumentUploadEntries(originalDocumentEntries);
+    if (expandedEntries.length === 0) {
       addToast(t('tasks.documentEntriesRequired', 'Add at least one document'), 'error');
       return;
     }
@@ -642,28 +747,40 @@ export default function TaskDetailPage() {
       return;
     }
 
-    const expandedEntries = getExpandedDocumentUploadEntries(originalDocumentEntries);
-    if (expandedEntries.length > 20) {
-      addToast(t('tasks.documentEntriesTooManyFiles', 'You can upload up to 20 original documents at once'), 'error');
+    const oversizedFile = getOversizedOriginalFile(expandedEntries);
+    if (oversizedFile) {
+      setOriginalUploadError({
+        message: t('tasks.originalFileTooLarge', {
+          name: oversizedFile.name,
+          defaultValue: '{{name}} is over the 25 MB limit per file.',
+        }),
+      });
       return;
     }
 
+    uploadingOriginals.current = true;
     setActionLoading(true);
+    setOriginalUploadProgress({ uploaded: 0, total: expandedEntries.length });
     try {
-      const payload = new FormData();
-      payload.append('document_entries', JSON.stringify(
-        expandedEntries.map((entry) => ({
-          document_type_id: Number(entry.document_type_id),
-        })),
-      ));
-      expandedEntries.forEach((entry) => payload.append('files', entry.file));
-      await api.uploadOriginals(id, payload);
+      await uploadOriginalBatches(id, expandedEntries, { onProgress: setOriginalUploadProgress });
       addToast(t('tasks.originalsUploaded', 'Original documents uploaded'), 'success');
       setOriginalDocumentEntries([createEmptyDocumentEntry()]);
-      await fetchTask();
     } catch (error) {
-      addToast(error.message, 'error');
+      const uploadedCount = error.uploadedCount || 0;
+      if (uploadedCount > 0) {
+        setOriginalDocumentEntries(removeUploadedOriginalFiles(originalDocumentEntries, uploadedCount));
+      }
+      setOriginalUploadError({
+        message: t('tasks.originalUploadInterrupted', {
+          remaining: expandedEntries.length - uploadedCount,
+          defaultValue: 'Upload interrupted. {{remaining}} files still need to be uploaded. Try again to continue.',
+        }),
+        detail: error.message,
+      });
     } finally {
+      uploadingOriginals.current = false;
+      void fetchTask({ stayOnError: true });
+      setOriginalUploadProgress(null);
       setActionLoading(false);
     }
   }
@@ -693,9 +810,13 @@ export default function TaskDetailPage() {
           <span className="topbar-title">
             {t('tasks.task')} #{String(task.id).padStart(4, '0')} — {capitalizeFirst(task.client_name)}
           </span>
-          {isOverdue && (
-            <span style={{ background: 'var(--red)', color: '#fff', borderRadius: 6, padding: '2px 8px', fontSize: 11, fontWeight: 700 }}>
-              ⚠ {t('tasks.overdue', 'Overdue')}
+          {deadlineUrgency && (
+            <span style={{
+              background: deadlineUrgency === 'overdue' ? 'var(--red-soft)' : 'var(--yellow-soft)',
+              color: deadlineUrgency === 'overdue' ? 'var(--red)' : 'var(--yellow)',
+              borderRadius: 6, padding: '2px 8px', fontSize: 11, fontWeight: 700,
+            }}>
+              ⚠ {deadlineUrgency === 'overdue' ? t('tasks.overdue', 'Overdue') : t('tasks.pickupSoon', 'Pickup soon')}
             </span>
           )}
         </div>
@@ -726,6 +847,7 @@ export default function TaskDetailPage() {
                 <InfoRow label={t('clients.phone', 'Phone Number')} value={task.client_phone || task.client_directory_phone || '—'} />
                 <InfoRow label={t('clients.email', 'Email')} value={task.client_email || task.client_directory_email || '—'} />
                 <InfoRow label={t('tasks.deadline')} value={formatDeadlineForDisplay(task.deadline)} />
+                <InfoRow label={t('tasks.creationDate')} value={formatDeadlineForDisplay(task.created_at)} />
                 <InfoRow label={t('tasks.broughtBy', 'Person Who Brought the Documents')} value={task.brought_by || '—'} />
                 {isAdminOrReception && <InfoRow label={t('tasks.createdBy')} value={task.created_by_name || '—'} />}
                 <InfoRow label={t('tasks.documentCount')} value={task.document_count ?? t('tasks.countUnknown')} />
@@ -757,6 +879,16 @@ export default function TaskDetailPage() {
                 </div>
               )}
             </div>
+
+            {task.status === 'validating' && (isReviewController || user.role === 'reception') && (
+              <ValidationNoteCard
+                key={task.id}
+                task={task}
+                canEdit={canEditValidationNote}
+                busy={actionLoading}
+                onSave={handleSaveValidationNote}
+              />
+            )}
 
             {/* Files */}
             <div className="card">
@@ -828,12 +960,29 @@ export default function TaskDetailPage() {
                   <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
                     <button
                       className="btn btn-primary"
+                      type="button"
                       onClick={handleUploadOriginals}
                       disabled={actionLoading}
                     >
-                      {actionLoading ? t('common.saving') : t('tasks.uploadMoreOriginals', 'Upload More Originals')}
+                      {originalUploadError?.detail
+                        ? t('tasks.retryOriginalUpload', 'Retry upload')
+                        : t('common.upload', 'Upload')}
                     </button>
                   </div>
+                  {originalUploadProgress && (
+                    <div className="form-hint" role="status">
+                      {t('tasks.originalUploadProgress', {
+                        ...originalUploadProgress,
+                        defaultValue: 'Uploaded {{uploaded}} of {{total}} files',
+                      })}
+                    </div>
+                  )}
+                  {originalUploadError && (
+                    <div className="form-error" role="alert">
+                      {originalUploadError.message}
+                      {originalUploadError.detail && <div>{originalUploadError.detail}</div>}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -963,7 +1112,7 @@ export default function TaskDetailPage() {
                     onClick={() => navigate(`/tasks/${id}/editor`)}
                     disabled={actionLoading}
                   >
-                    {t('tasks.openEditor')}
+                    {user.role === 'reception' ? t('editor.receptionTitle', 'Documents and printing') : t('tasks.openEditor')}
                   </button>
                 )}
 
@@ -999,8 +1148,19 @@ export default function TaskDetailPage() {
                 )}
 
                 {(isAssignedWorker || canAdminTakeOverWork) && task.status === 'in_progress' && (
-                  <button className="btn btn-primary btn-submit-review" onClick={handleSubmit} disabled={actionLoading}>
-                    {t('tasks.submitForReview')}
+                  <div className="task-workflow-inline-actions">
+                    <button className="btn btn-primary btn-submit-review" onClick={handleSubmit} disabled={actionLoading}>
+                      {t('tasks.submitForReview')}
+                    </button>
+                    <button className="btn btn-ghost" onClick={handlePause} disabled={actionLoading}>
+                      {t('tasks.pauseTask', 'Pause translation')}
+                    </button>
+                  </div>
+                )}
+
+                {(isAssignedWorker || canAdminTakeOverWork) && task.status === 'paused' && (
+                  <button className="btn btn-primary" onClick={handleResume} disabled={actionLoading}>
+                    {t('tasks.resumeTask', 'Resume translation')}
                   </button>
                 )}
 
@@ -1198,8 +1358,10 @@ export default function TaskDetailPage() {
                               <div style={{ display: 'grid', gap: 10 }}>
                                 <input
                                   className="input"
-                                  type="number"
-                                  min="0"
+                                  type="text"
+                                  inputMode="decimal"
+                                  aria-label={t('tasks.paymentAmount', 'Payment amount')}
+                                  autoFocus
                                   value={paymentEditAmount}
                                   onChange={(event) => setPaymentEditAmount(event.target.value)}
                                   placeholder={t('tasks.paymentAmount', 'Payment amount')}
@@ -1238,12 +1400,25 @@ export default function TaskDetailPage() {
                                   <button className="btn btn-ghost btn-sm" type="button" onClick={() => openPaymentEditor(payment)} disabled={actionLoading}>
                                     {t('common.edit')}
                                   </button>
-                                  <button className="btn btn-ghost btn-sm" type="button" style={{ color: 'var(--red)' }} onClick={() => handleDeletePayment(payment)} disabled={actionLoading}>
+                                  <button className="btn btn-ghost btn-sm" type="button" style={{ color: 'var(--red)' }} onClick={() => setPaymentPendingDeletionId(payment.id)} disabled={actionLoading}>
                                     {t('common.delete')}
                                   </button>
                                 </div>
                               </div>
                             </>
+                          )}
+                          {paymentPendingDeletionId === payment.id && (
+                            <div className="task-payment-editor" role="group" aria-label={t('common.confirm')}>
+                              <p>{t('tasks.deletePaymentConfirm', { amount: `${(payment.amount || 0).toLocaleString()} ${currency}` })}</p>
+                              <div className="task-payment-actions">
+                                <button className="btn btn-danger btn-sm" type="button" onClick={() => handleDeletePayment(payment)} disabled={actionLoading}>
+                                  {t('common.confirm')}
+                                </button>
+                                <button className="btn btn-ghost btn-sm" type="button" onClick={() => setPaymentPendingDeletionId(null)} disabled={actionLoading}>
+                                  {t('common.cancel')}
+                                </button>
+                              </div>
+                            </div>
                           )}
                         </div>
                       );
@@ -1257,7 +1432,9 @@ export default function TaskDetailPage() {
                   <label className="form-label">{t('tasks.initialPayment', 'Initial Payment')}</label>
                   <input
                     className="input"
-                    type="number"
+                    type="text"
+                    inputMode="decimal"
+                    aria-label={t('tasks.totalPaid')}
                     placeholder={t('tasks.totalPaid')}
                     value={confirmAmount}
                     onChange={e => setConfirmAmount(e.target.value)}
@@ -1279,7 +1456,9 @@ export default function TaskDetailPage() {
                   <label className="form-label">{t('tasks.additionalPayment')}</label>
                   <input
                     className="input"
-                    type="number"
+                    type="text"
+                    inputMode="decimal"
+                    aria-label={t('tasks.additionalPayment')}
                     placeholder={t('tasks.additionalPayment')}
                     value={extraPaymentAmount}
                     onChange={e => setExtraPaymentAmount(e.target.value)}

@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Open a file in an available desktop editor/viewer
   openInWord: (absPath) => ipcRenderer.invoke('shell:openFile', absPath),
+  printDocument: (payload) => ipcRenderer.invoke('document:print', payload),
 
   // Open a folder in Explorer / Finder
   openFolder: (absFolderPath) => ipcRenderer.invoke('shell:openFolder', absFolderPath),

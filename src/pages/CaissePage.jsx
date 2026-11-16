@@ -11,6 +11,7 @@ import DateRangeFilter from '../components/DateRangeFilter';
 import PaginationControls from '../components/PaginationControls';
 import { getPresetRange, isWithinDateRange, paginate } from '../utils/dateFilters';
 import { capitalizeFirst } from '../utils/textFormat';
+import { canAccessFinance } from '../utils/permissions';
 
 const EXPENSE_CATEGORIES = [
   { value: 'consumable', label: 'Consommables',  color: '#f97316' },
@@ -187,7 +188,7 @@ export default function CaissePage() {
   const [showAddExpense, setShowAddExpense] = useState(false);
   const [expenseModal, setExpenseModal] = useState({ open: false, expense: null, readOnly: false });
   const [deletingId, setDeletingId] = useState(null);
-  const canAddExpense = ['admin', 'reception'].includes(user?.role);
+  const canAddExpense = canAccessFinance(user?.role);
   const canEditExpense = user?.role === 'admin';
 
   const fetchAll = useCallback(async () => {

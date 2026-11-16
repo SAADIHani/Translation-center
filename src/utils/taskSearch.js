@@ -1,3 +1,5 @@
+import { summarizeTranslationPairs } from './translationPairs';
+
 export function normalizeSearch(value) {
   return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase().trim();
 }
@@ -13,13 +15,34 @@ export function matchesTaskSearch(task, query) {
   return tokens.every(token => text.includes(token));
 }
 
+function hasDelivery(task) {
+  if (task.completion_recipient_type === 'delivery_company') return true;
+  // Completed tasks record how they were actually handed over.
+  if (task.status === 'completed' && task.completion_recipient_type) return false;
+  return Number(task.completion_delivery_company_id) > 0 || Number(task.delivery_fee) > 0;
+}
+
 export function sortTasks(tasks, sort) {
+  const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+  const languageLabels = sort === 'language_asc'
+    ? new Map(tasks.map((task) => [task, summarizeTranslationPairs(task)]))
+    : null;
   return [...tasks].sort((left, right) => {
-    if (sort.startsWith('name')) {
-      const result = String(left.client_name || '').localeCompare(String(right.client_name || ''), undefined, { sensitivity: 'base', numeric: true });
+    if (sort === 'name_asc' || sort === 'name_desc') {
+      const result = collator.compare(left.client_name || '', right.client_name || '');
       return (sort === 'name_desc' ? -result : result) || Number(left.id) - Number(right.id);
     }
-    const result = new Date(left.created_at).getTime() - new Date(right.created_at).getTime();
-    return (sort === 'date_desc' ? -result : result) || Number(left.id) - Number(right.id);
+    if (languageLabels) {
+      const leftLabel = languageLabels.get(left);
+      const rightLabel = languageLabels.get(right);
+      const result = Number(!leftLabel) - Number(!rightLabel) || collator.compare(leftLabel, rightLabel);
+      if (result) return result;
+    }
+    if (sort === 'delivery_first' || sort === 'no_delivery_first') {
+      const result = Number(hasDelivery(left)) - Number(hasDelivery(right));
+      if (result) return sort === 'delivery_first' ? -result : result;
+    }
+    const result = Date.parse(left.created_at) - Date.parse(right.created_at);
+    return (sort === 'date_asc' ? result : -result) || Number(left.id) - Number(right.id);
   });
 }

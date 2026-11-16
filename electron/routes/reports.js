@@ -1,15 +1,103 @@
 const router = require('express').Router();
-const path = require('path');
 const { getDb } = require('../db');
 const { requireAuth } = require('../middleware');
+const { getTaskDeadlineUrgency } = require('../deadlineUrgency');
 const { attachTranslationPairs } = require('../taskHelpers');
 const { productivity } = require('../productivity');
 const { canAccessFinance, taskForRole } = require('../financePermissions');
+const {
+  WORKER_ROLES, reportPeriod, deliveryPeriod, reportWorkers, workerReport, unpaidClients, deliveryTasks,
+} = require('../reportDetails');
+const { roles, statuses, formatMoney, simpleDate, periodTitle, languagePairs, startPdf, printSummary, printTable } = require('../reportPdf');
 
 router.use(requireAuth);
+
+function sendReportError(res, error) {
+  if (res.headersSent) return res.destroy(error);
+  if (!error.status) console.error('[reports]', error);
+  return res.status(error.status || 500).json({ error: error.status ? error.message : 'Impossible de préparer le rapport.' });
+}
+
+router.get('/workers', (req, res) => {
+  if (!WORKER_ROLES.includes(req.user.role)) return res.sendStatus(403);
+  res.set('Cache-Control', 'private, no-store');
+  return res.json(reportWorkers(getDb(), req.user));
+});
+
+router.get('/workers/:id/pdf', (req, res) => {
+  if (!WORKER_ROLES.includes(req.user.role)) return res.sendStatus(403);
+  if (req.user.role === 'translator' && String(req.user.id) !== req.params.id) return res.sendStatus(403);
+  try {
+    const period = reportPeriod(req.query);
+    const db = getDb();
+    const worker = db.prepare("SELECT id,name,role FROM users WHERE id=? AND role IN ('admin','senior','translator')").get(req.params.id);
+    if (!worker) return res.sendStatus(404);
+    const { tasks, total, documents, uncountedTasks } = workerReport(db, worker, period);
+    const pdf = startPdf(res, `rapport-individuel-${worker.id}.pdf`, 'Rapport individuel de travail', periodTitle(period));
+    printSummary(pdf, [
+      `${worker.name} — ${roles[worker.role]}`,
+      `Tâches réalisées : ${total}  |  Documents réalisés : ${documents}`,
+      ...(uncountedTasks ? [`Tâches sans nombre de documents renseigné : ${uncountedTasks}`] : []),
+      'Période basée sur la date de soumission ou de validation. Une tâche compte une seule fois.',
+    ]);
+    printTable(pdf, [
+      ['N°', 5], ['Client', 17], ['Date du travail', 11], ['Travail effectué', 14],
+      ['Langues', 17], ['Documents', 22], ['Nombre', 8], ['Statut actuel', 12],
+    ], tasks.map((task) => [task.id, task.client_name, simpleDate(task.done_on || task.done_at),
+      task.work_types.map(type => type === 'translation' ? 'Traduction' : 'Validation').join(' et '),
+      languagePairs(task), task.documents, task.document_count, statuses[task.status] || task.status]));
+    return pdf.doc.end();
+  } catch (error) { return sendReportError(res, error); }
+});
+
 router.use((req, res, next) => {
   if (!['admin', 'senior'].includes(req.user.role)) return res.status(403).json({ error: 'Forbidden' });
   next();
+});
+
+router.get('/unpaid-clients', (req, res) => {
+  if (!canAccessFinance(req.user.role)) return res.sendStatus(403);
+  try {
+    const clients = unpaidClients(getDb());
+    if (req.query.format !== 'pdf') {
+      res.set('Cache-Control', 'private, no-store');
+      return res.json(clients);
+    }
+    const pdf = startPdf(res, 'clients-restant-a-payer.pdf', 'Clients avec un solde à payer', 'Soldes au jour de l’export — tâches annulées exclues');
+    printSummary(pdf, [
+      `Clients : ${clients.length}  |  Total restant : ${formatMoney(clients.reduce((total, client) => total + client.remaining, 0))}`,
+    ]);
+    printTable(pdf, [
+      ['Client', 20], ['Téléphone(s)', 19], ['N° de tâche', 17],
+      ['Montant dû', 14], ['Montant payé', 14], ['Reste à payer', 16],
+    ], clients.map((client) => [client.clientName, [client.phone, client.phone2].filter(Boolean).join(' / '),
+      client.taskIds.join(', '), formatMoney(client.fee), formatMoney(client.paid), formatMoney(client.remaining)]));
+    return pdf.doc.end();
+  } catch (error) { return sendReportError(res, error); }
+});
+
+router.get('/delivery', (req, res) => {
+  if (!canAccessFinance(req.user.role)) return res.sendStatus(403);
+  try {
+    const month = deliveryPeriod(req.query);
+    const tasks = deliveryTasks(getDb(), month);
+    if (req.query.format !== 'pdf') {
+      res.set('Cache-Control', 'private, no-store');
+      return res.json(tasks);
+    }
+    const pdf = startPdf(res, `livraisons-${month}.pdf`, 'Rapport mensuel des livraisons', `Mois : ${month}`);
+    printSummary(pdf, [
+      `À envoyer : ${tasks.filter(task => task.delivery_status === 'planned').length}  |  Remises au transporteur : ${tasks.filter(task => task.delivery_status === 'sent').length}`,
+      'La date prévue est la date de retrait, ou la date de création à défaut.',
+    ]);
+    printTable(pdf, [
+      ['N°', 5], ['Client', 15], ['Transporteur', 13], ['Date', 10], ['Livraison', 14],
+      ['Langues', 14], ['Documents', 19], ['Nombre', 6], ['Frais', 9],
+    ], tasks.map((task) => [task.id, task.client_name, task.company, simpleDate(task.delivery_date),
+      task.delivery_status === 'sent' ? 'Remise au transporteur' : 'À envoyer',
+      languagePairs(task), task.documents, task.document_count, formatMoney(task.delivery_fee)]));
+    return pdf.doc.end();
+  } catch (error) { return sendReportError(res, error); }
 });
 
 // GET /api/reports/overview
@@ -18,14 +106,19 @@ router.get('/overview', (req, res) => {
   const { from, to } = req.query;
   const fromStart = from || '2000-01-01';
   const toEnd = to ? to + 'T23:59:59' : '2099-12-31T23:59:59';
-  const statuses = ['received','advance_paid','assigned','in_progress','in_review','validating','validated','completed','returned','cancelled'];
+  const statuses = ['received','advance_paid','assigned','in_progress','paused','in_review','validating','validated','completed','returned','cancelled'];
   const counts = {};
   statuses.forEach(s => {
     counts[s] = db.prepare("SELECT COUNT(*) as c FROM tasks WHERE status=? AND created_at BETWEEN ? AND ?").get(s, fromStart, toEnd).c;
   });
 
   const totalTasks = db.prepare("SELECT COUNT(*) as c FROM tasks WHERE created_at BETWEEN ? AND ?").get(fromStart, toEnd).c;
-  const overdueTasks = db.prepare("SELECT COUNT(*) as c FROM tasks WHERE datetime(deadline) < datetime('now') AND status NOT IN ('completed','cancelled') AND created_at BETWEEN ? AND ?").get(fromStart, toEnd).c;
+  const deadlineTasks = db.prepare(`
+    SELECT deadline, status FROM tasks WHERE deadline IS NOT NULL
+    AND status NOT IN ('validated','completed','cancelled') AND created_at BETWEEN ? AND ?
+  `).all(fromStart, toEnd);
+  const now = new Date();
+  const overdueTasks = deadlineTasks.filter((task) => getTaskDeadlineUrgency(task, now) === 'overdue').length;
   const avgTurnaround = db.prepare(`
     SELECT AVG(CAST((julianday(updated_at) - julianday(created_at)) * 24 AS REAL)) as avg_hours
     FROM tasks WHERE status='validated' AND created_at BETWEEN ? AND ?
@@ -84,7 +177,10 @@ router.get('/senior-productivity', (req, res) => {
 
 // GET /api/reports/export?format=pdf|excel&from=&to=
 router.get('/export', async (req, res) => {
-  const { format, from, to } = req.query;
+  const { format } = req.query;
+  let period;
+  try { period = reportPeriod(req.query); } catch (error) { return sendReportError(res, error); }
+  const { from, to } = period;
   const db = getDb();
   const canViewFinancials = canAccessFinance(req.user.role);
 
@@ -114,7 +210,7 @@ router.get('/export', async (req, res) => {
 
   const overview = {
     total: tasks.length,
-    validated: tasks.filter(t => t.status === 'validated').length,
+    validated: tasks.filter(t => ['validated', 'completed'].includes(t.status)).length,
     totalPayments: tasks.reduce((s, t) => s + (t.credited_paid || 0), 0),
   };
 
@@ -125,160 +221,108 @@ router.get('/export', async (req, res) => {
       wb.creator = 'Tradexa';
 
       // Overview sheet
-      const overviewSheet = wb.addWorksheet('Overview');
-      overviewSheet.addRow(['Tradexa Report']);
-      overviewSheet.addRow([`Period: ${from || 'All'} to ${to || 'All'}`]);
+      const overviewSheet = wb.addWorksheet('Vue d’ensemble');
+      overviewSheet.addRow(['Rapport Tradexa']);
+      overviewSheet.addRow([periodTitle(period)]);
       overviewSheet.addRow([]);
-      overviewSheet.addRow(['Total Tasks', overview.total]);
-      overviewSheet.addRow(['Validated', overview.validated]);
-      if (canViewFinancials) overviewSheet.addRow(['Total Payments (DA)', overview.totalPayments]);
+      overviewSheet.addRow(['Nombre de tâches', overview.total]);
+      overviewSheet.addRow(['Validées ou terminées', overview.validated]);
+      if (canViewFinancials) overviewSheet.addRow(['Total encaissé (DA)', overview.totalPayments]);
 
       // Tasks sheet
-      const sheet = wb.addWorksheet('Tasks');
+      const sheet = wb.addWorksheet('Tâches');
       sheet.columns = [
         { header: 'ID', key: 'id', width: 8 },
         { header: 'Client', key: 'client_name', width: 20 },
-        { header: 'Language Pairs', key: 'language_pairs_summary', width: 28 },
-        { header: 'Status', key: 'status', width: 14 },
+        { header: 'Paires de langues', key: 'language_pairs_summary', width: 28 },
+        { header: 'Statut', key: 'status', width: 14 },
         { header: 'Documents', key: 'document_count', width: 14 },
         ...(canViewFinancials ? [
-          { header: 'Translation Fee (DA)', key: 'translation_fee', width: 22 },
-          { header: 'Delivery Fee (DA)', key: 'delivery_fee', width: 20 },
-          { header: 'Total Due (DA)', key: 'total_price', width: 20 },
-          { header: 'Total Paid (DA)', key: 'credited_paid', width: 16 },
+          { header: 'Frais de traduction (DA)', key: 'translation_fee', width: 22 },
+          { header: 'Frais de livraison (DA)', key: 'delivery_fee', width: 20 },
+          { header: 'Total dû (DA)', key: 'total_price', width: 20 },
+          { header: 'Total encaissé (DA)', key: 'credited_paid', width: 16 },
         ] : []),
-        { header: 'Assigned To', key: 'assigned_to_name', width: 18 },
-        { header: 'Validated By', key: 'validated_by_name', width: 18 },
-        { header: 'Pickup Date', key: 'deadline', width: 20 },
-        { header: 'Created', key: 'created_at', width: 20 },
+        { header: 'Attribuée à', key: 'assigned_to_name', width: 18 },
+        { header: 'Validée par', key: 'validated_by_name', width: 18 },
+        { header: 'Date de retrait', key: 'deadline', width: 20 },
+        { header: 'Date de création', key: 'created_at', width: 20 },
       ];
       sheet.getRow(1).font = { bold: true };
-      tasks.forEach(t => sheet.addRow(t));
-      for (const [title, type] of [['Translation Work', 'translation'], ['Senior Translator Report', 'review']]) {
+      tasks.forEach(task => sheet.addRow({
+        ...task,
+        language_pairs_summary: languagePairs(task),
+        status: statuses[task.status] || task.status,
+        deadline: simpleDate(task.deadline),
+        created_at: simpleDate(task.created_at),
+      }));
+      for (const [title, type] of [['Travaux de traduction', 'translation'], ['Rapport des seniors', 'review']]) {
         const workers = wb.addWorksheet(title);
         workers.columns = [
-          { header: 'Name', key: 'name', width: 24 },
-          { header: 'Role', key: 'role', width: 16 },
-          { header: 'Tasks Done', key: 'total', width: 16 },
-          { header: 'Documents Done', key: 'documents', width: 18 },
+          { header: 'Nom', key: 'name', width: 24 },
+          { header: 'Rôle', key: 'role', width: 16 },
+          { header: 'Tâches réalisées', key: 'total', width: 16 },
+          { header: 'Documents réalisés', key: 'documents', width: 18 },
           ...(type === 'review' ? [
-            { header: 'Own Translation Documents', key: 'own_documents', width: 28 },
-            { header: 'Documents by Translator', key: 'contributor_details', width: 34 },
+            { header: 'Documents traduits en propre', key: 'own_documents', width: 28 },
+            { header: 'Documents par traducteur', key: 'contributor_details', width: 34 },
           ] : []),
-          { header: 'Tasks Missing Document Count', key: 'uncounted_tasks', width: 32 },
+          { header: 'Tâches sans nombre de documents', key: 'uncounted_tasks', width: 32 },
         ];
         workers.getRow(1).font = { bold: true };
         productivity(db, type, from, to).forEach(row => {
           const exported = workers.addRow({
             ...row,
+            role: roles[row.role] || row.role,
             contributor_details: row.contributors?.filter(contributor => !contributor.is_own)
-              .map(contributor => `${contributor.name || 'Unassigned'}: ${contributor.documents}${contributor.uncounted_tasks ? ` (${contributor.uncounted_tasks} tasks missing a count)` : ''}`).join('\n') || '—',
+              .map(contributor => `${contributor.name || 'Non attribué'}: ${contributor.documents}${contributor.uncounted_tasks ? ` (${contributor.uncounted_tasks} tâche(s) sans nombre)` : ''}`).join('\n') || '—',
           });
           if (type === 'review') exported.getCell('contributor_details').alignment = { vertical: 'top', wrapText: true };
         });
       }
 
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      res.setHeader('Content-Disposition', `attachment; filename="report_${from}_${to}.xlsx"`);
+      res.setHeader('Content-Disposition', `attachment; filename="rapport-${from || 'debut'}-${to || 'fin'}.xlsx"`);
+      res.setHeader('Cache-Control', 'private, no-store');
       await wb.xlsx.write(res);
       res.end();
     } catch (err) {
-      console.error('Excel export error:', err);
-      res.status(500).json({ error: 'Excel export failed' });
+      return sendReportError(res, err);
     }
 
   } else if (format === 'pdf') {
     try {
-      const PDFDocument = require('pdfkit');
-      const doc = new PDFDocument({ margin: 40, size: 'A4', layout: 'landscape' });
-      res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="report_${from}_${to}.pdf"`);
-      doc.pipe(res);
-
-      // Title
-      doc.fontSize(18).font('Helvetica-Bold').text('Tradexa Report', { align: 'center' });
-      doc.moveDown(0.3);
-      doc.fontSize(11).font('Helvetica').text(`Period: ${from || 'All'} — ${to || 'All'}`, { align: 'center' });
-      doc.moveDown(1);
-
-      // Summary
-      doc.fontSize(13).font('Helvetica-Bold').text('Summary');
-      doc.moveDown(0.3);
-      doc.fontSize(11).font('Helvetica');
-      doc.text(`Total Tasks: ${overview.total}`);
-      doc.text(`Validated: ${overview.validated}`);
-      if (canViewFinancials) {
-        doc.text(`Total Payments: ${overview.totalPayments.toLocaleString()} DA`);
-        doc.text(`Translation fees: ${tasks.reduce((sum, task) => sum + Number(task.translation_fee || 0), 0).toLocaleString()} DA`);
-        doc.text(`Delivery fees: ${tasks.reduce((sum, task) => sum + Number(task.delivery_fee || 0), 0).toLocaleString()} DA`);
+      const pdf = startPdf(res, `rapport-${from || 'debut'}-${to || 'fin'}.pdf`, 'Rapport Tradexa', periodTitle({ from, to }));
+      printSummary(pdf, [
+        `Tâches : ${overview.total}  |  Validées ou terminées : ${overview.validated}`,
+        ...(canViewFinancials ? [
+          `Total encaissé : ${formatMoney(overview.totalPayments)}`,
+          `Frais de traduction : ${formatMoney(tasks.reduce((sum, task) => sum + Number(task.translation_fee || 0), 0))}`,
+          `Frais de livraison : ${formatMoney(tasks.reduce((sum, task) => sum + Number(task.delivery_fee || 0), 0))}`,
+        ] : []),
+      ]);
+      printTable(pdf, [
+        ['N°', 5], ['Client', 15], ['Langues', 16], ['Statut', 11], ['Documents', 8],
+        ...(canViewFinancials ? [['Encaissé', 11]] : []),
+        ['Attribuée à', 13], ['Validée par', 13], ['Retrait', 10], ['Création', 10],
+      ], tasks.map(task => [task.id, task.client_name, languagePairs(task), statuses[task.status] || task.status,
+        task.document_count, ...(canViewFinancials ? [formatMoney(task.credited_paid)] : []),
+        task.assigned_to_name, task.validated_by_name, simpleDate(task.deadline), simpleDate(task.created_at)]));
+      for (const [title, type] of [['Productivité des traducteurs', 'translation'], ['Rapport des traducteurs seniors', 'review']]) {
+        const { doc, fonts } = pdf;
+        doc.addPage().font(fonts.bold).fontSize(15).text(title).moveDown();
+        printTable(pdf, [
+          ['Nom', 25], ['Rôle', 20], ['Tâches réalisées', 15], ['Documents réalisés', 17],
+          ['Tâches sans nombre de documents', 20], ...(type === 'review' ? [['Détail par traducteur', 35]] : []),
+        ], productivity(db, type, from, to).map(row => [row.name, roles[row.role] || row.role, row.total, row.documents,
+          row.uncounted_tasks, ...(type === 'review'
+            ? [row.contributors.map(contributor => `${contributor.is_own ? 'Travail personnel' : contributor.name || 'Non attribué'} : ${contributor.documents}`).join(' / ')]
+            : [])]));
       }
-      doc.moveDown(1);
-
-      // Table header
-      doc.fontSize(12).font('Helvetica-Bold').text('Tasks');
-      doc.moveDown(0.5);
-
-      const cols = [30, 105, 115, 65, ...(canViewFinancials ? [65] : []), 85, 85, 65, 65];
-      const headers = ['#', 'Client', 'Languages', 'Status', ...(canViewFinancials ? ['Total Paid'] : []), 'Assigned', 'Validated By', 'Pickup Date', 'Created'];
-      let x = doc.page.margins.left;
-      const headerY = doc.y;
-
-      doc.fontSize(9).font('Helvetica-Bold');
-      headers.forEach((h, i) => {
-        doc.text(h, x, headerY, { width: cols[i], lineBreak: false });
-        x += cols[i];
-      });
-      doc.moveDown(0.5);
-      doc.moveTo(doc.page.margins.left, doc.y).lineTo(doc.page.width - doc.page.margins.right, doc.y).stroke();
-      doc.moveDown(0.3);
-
-      doc.fontSize(8).font('Helvetica');
-      tasks.forEach(task => {
-        if (doc.y > doc.page.height - 80) { doc.addPage(); }
-        x = doc.page.margins.left;
-        const rowY = doc.y;
-        const row = [
-          String(task.id).padStart(4, '0'),
-          task.client_name,
-          task.language_pairs_summary || `${task.source_language} → ${task.target_language}`,
-          task.status,
-          ...(canViewFinancials ? [`${(task.credited_paid || 0).toLocaleString()} DA`] : []),
-          task.assigned_to_name || '—',
-          task.validated_by_name || '—',
-          task.deadline ? new Date(task.deadline).toLocaleDateString() : '—',
-          task.created_at ? new Date(task.created_at).toLocaleDateString() : '—',
-        ];
-        row.forEach((cell, i) => {
-          doc.text(String(cell), x, rowY, { width: cols[i] - 4, lineBreak: false, ellipsis: true });
-          x += cols[i];
-        });
-        doc.moveDown(0.8);
-      });
-
-      for (const [title, type] of [['Translation productivity', 'translation'], ['Senior Translator Report', 'review']]) {
-        doc.addPage();
-        doc.fontSize(15).font('Helvetica-Bold').text(title);
-        doc.moveDown();
-        doc.fontSize(10).font('Helvetica');
-        for (const row of productivity(db, type, from, to)) {
-          if (doc.y > doc.page.height - 80) doc.addPage();
-          doc.text(`${row.name}: ${row.total} tasks / ${row.documents} documents${row.uncounted_tasks ? ` (${row.uncounted_tasks} tasks missing a count)` : ''}`);
-          if (type === 'review') {
-            for (const contributor of row.contributors) {
-              if (doc.y > doc.page.height - 80) doc.addPage();
-              doc.text(`  ${contributor.is_own ? 'Own' : contributor.name || 'Unassigned'}: ${contributor.total} tasks / ${contributor.documents} documents${contributor.uncounted_tasks ? ` (${contributor.uncounted_tasks} tasks missing a count)` : ''}`);
-            }
-          }
-          doc.moveDown(0.4);
-        }
-      }
-      doc.end();
-    } catch (err) {
-      console.error('PDF export error:', err);
-      if (!res.headersSent) res.status(500).json({ error: 'PDF export failed' });
-    }
+      return pdf.doc.end();
+    } catch (error) { return sendReportError(res, error); }
   } else {
-    res.status(400).json({ error: 'Invalid format. Use pdf or excel' });
+    res.status(400).json({ error: 'Format non valide. Utilisez PDF ou Excel.' });
   }
 });
 

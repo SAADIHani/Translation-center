@@ -26,6 +26,7 @@ const { getActivationAccess, requireActivation, clearActivationCache } = require
 const { canAccessTask, hashToken } = require('./middleware');
 const { requireInstallSecret, getOrCreateSecret } = require('./installSecret');
 const { getDataAbsolutePath, hasUnsafeRelativeStoragePath, normalizeRelativeStoragePath } = require('./taskHelpers');
+const { getTaskDeadlineUrgency } = require('./deadlineUrgency');
 
 const PORT = Number(process.env.TRANSLATION_CENTER_PORT) || 3001;
 // Service mode → bind to all interfaces so other LAN PCs can connect.
@@ -223,7 +224,8 @@ async function startServer() {
 
   // Authenticated file serving for editor
   const { requireAuth } = require('./middleware');
-  app.use('/api/files', requireAuth, (req, res, next) => {
+  app.use('/api/files', requireAuth, (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
     let rawRelPath = req.path.replace(/^\//, ''); // strip leading slash
     try {
       rawRelPath = decodeURIComponent(rawRelPath);
@@ -272,7 +274,7 @@ async function startServer() {
     }
     const task = db.prepare('SELECT id, assigned_to, validated_by, status, created_by FROM tasks WHERE id=?').get(file.task_id);
     if (!task || !canAccessTask(req.user, task)) return res.status(403).json({ error: 'Forbidden' });
-    res.sendFile(absPath);
+    res.sendFile(absPath, { cacheControl: false, etag: false, lastModified: false });
   });
 
   // attach io to every request
@@ -362,29 +364,45 @@ async function startServer() {
     }
   }, 5000);
 
-  // Overdue checker — every 5 minutes
-  const overdueTimer = setInterval(() => {
+  // Pickup reminder — from two days before the date until work is validated.
+  const checkDeadlines = () => {
     if (!getActivationAccess().allowed) return;
     const db = getDb();
-    const now = new Date().toISOString();
-    const overdue = db.prepare(`
-      SELECT id, client_name FROM tasks
-      WHERE datetime(deadline) < datetime(?) AND status NOT IN ('completed','cancelled')
-    `).all(now);
-
-    overdue.forEach((task) => {
-      const existing = db.prepare(`
-        SELECT id FROM alerts WHERE task_id=? AND alert_type='overdue' AND resolved=0
-      `).get(task.id);
-      if (!existing) {
+    const now = new Date();
+    const candidateTasks = db.prepare(`
+      SELECT id, client_name, assigned_to, deadline, status FROM tasks
+      WHERE deadline IS NOT NULL AND status NOT IN ('validated','completed','cancelled')
+    `).all();
+    const activeTasks = new Map(candidateTasks.flatMap((task) => {
+      const urgency = getTaskDeadlineUrgency(task, now);
+      return urgency ? [[task.id, { task, urgency }]] : [];
+    }));
+    const activeAlerts = new Set(db.prepare("SELECT task_id FROM alerts WHERE alert_type='overdue' AND resolved=0").all().map(({ task_id }) => task_id));
+    const dismiss = db.prepare("UPDATE alerts SET resolved=1 WHERE task_id=? AND alert_type='overdue' AND resolved=0");
+    for (const taskId of activeAlerts) {
+      if (!activeTasks.has(taskId)) dismiss.run(taskId);
+    }
+    const findUser = db.prepare('SELECT id, role FROM users WHERE id=? AND is_active=1');
+    for (const { task, urgency } of activeTasks.values()) {
+      if (!activeAlerts.has(task.id)) {
         db.prepare(`
           INSERT INTO alerts (task_id, alert_type, resolved, created_at)
           VALUES (?, 'overdue', 0, ?)
-        `).run(task.id, now);
-        ioInstance.emit('overdue_alert', { taskId: task.id, clientName: task.client_name });
+        `).run(task.id, now.toISOString());
+        for (const socket of ioInstance.sockets.sockets.values()) {
+          if (canAccessTask(findUser.get(socket.data.userId), task)) {
+            socket.emit('overdue_alert', { taskId: task.id, clientName: task.client_name, urgency });
+          }
+        }
       }
-    });
-  }, 5 * 60 * 1000);
+    }
+  };
+  const runDeadlineCheck = () => {
+    try { checkDeadlines(); } catch (error) {
+      logServer('deadline-alert-error', { message: error.message }, 'warn');
+    }
+  };
+  const overdueTimer = setInterval(runDeadlineCheck, 5 * 60 * 1000);
 
   server.on('close', () => {
     clearInterval(activationTimer);
@@ -401,6 +419,7 @@ async function startServer() {
 
     const handleListening = () => {
       server.off('error', handleError);
+      runDeadlineCheck();
       logServer('listening', {
         url: `http://${BIND_ADDR}:${PORT}`,
         serviceMode: SERVICE_MODE,

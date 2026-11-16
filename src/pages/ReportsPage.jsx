@@ -1,25 +1,26 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   PieChart, Pie, Cell, Legend
 } from 'recharts';
 import usePageFilters from '../hooks/usePageFilters';
-import { api } from '../api';
+import { api, apiFetch } from '../api';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { canAccessFinance } from '../utils/permissions';
 import DateRangeFilter from '../components/DateRangeFilter';
 import PaginationControls from '../components/PaginationControls';
 import SeniorProductivityTable from '../components/SeniorProductivityTable';
+import { FinancialReports, IndividualReport } from '../components/DetailedReports';
 import { getPresetRange, paginate } from '../utils/dateFilters';
-import { getApiBaseUrl } from '../utils/serverConfig';
 
 const STATUS_COLORS = {
   received: '#64748b',
   advance_paid: '#f59e0b',
   assigned: '#3b82f6',
   in_progress: '#8b5cf6',
+  paused: '#94a3b8',
   in_review: '#06b6d4',
   validating: '#f97316',
   validated: '#10b981',
@@ -35,6 +36,7 @@ export default function ReportsPage() {
   const { addToast, subscribe } = useSocket();
   const { user } = useAuth();
   const canViewFinancials = canAccessFinance(user?.role);
+  const selfOnly = user?.role === 'translator';
   const currency = t('common.currency');
 
   const [overview, setOverview] = useState(null);
@@ -47,36 +49,51 @@ export default function ReportsPage() {
   });
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState('');
+  const [detailsRefresh, setDetailsRefresh] = useState(0);
+  const requestId = useRef(0);
+  const range = datePreset === 'custom' ? { from, to } : getPresetRange(datePreset);
+  const rangeFrom = range.from;
+  const rangeTo = range.to;
+  const rangeValid = !rangeFrom || !rangeTo || rangeFrom <= rangeTo;
 
-  useEffect(() => { fetchAll(); }, [from, to]);
-  useEffect(() => {
-    if (from && to) {
-      api.getReportByPeriod(from, to).then(setByPeriod).catch(() => {});
+  const fetchAll = useCallback(async () => {
+    const id = ++requestId.current;
+    if (selfOnly || !rangeValid) {
+      setLoading(false);
+      return;
     }
-  }, [from, to]);
-  useEffect(() => {
-    const events = ['task_created', 'task_updated', 'task_deleted', 'task_assigned', 'task_submitted', 'task_claimed', 'task_validated', 'task_returned'];
-    const unsubs = events.map((eventName) => subscribe(eventName, fetchAll));
-    return () => unsubs.forEach((unsub) => unsub());
-  }, [subscribe, from, to]);
-
-  function fetchAll() {
-      setLoading(true);
-      Promise.all([
-      api.getReportOverview(from, to),
-      api.getReportByPeriod(from, to),
-      api.getReportByLanguage(from, to),
-      api.getTranslatorProductivity(from, to),
-      api.getSeniorProductivity(from, to),
-    ]).then(([ov, bp, bl, tp, sp]) => {
+    setLoading(true);
+    try {
+      const [ov, bp, bl, tp, sp] = await Promise.all([
+        api.getReportOverview(rangeFrom, rangeTo),
+        api.getReportByPeriod(rangeFrom, rangeTo),
+        api.getReportByLanguage(rangeFrom, rangeTo),
+        api.getTranslatorProductivity(rangeFrom, rangeTo),
+        api.getSeniorProductivity(rangeFrom, rangeTo),
+      ]);
+      if (id !== requestId.current) return;
       setOverview(ov);
       setByPeriod(bp);
       setByLanguage(bl);
       setTranslatorProd(tp);
       setSeniorProd(sp);
-    }).catch(() => addToast(t('common.loadError'), 'error'))
-      .finally(() => setLoading(false));
-  }
+    } catch {
+      if (id === requestId.current) addToast(t('common.loadError'), 'error');
+    } finally {
+      if (id === requestId.current) setLoading(false);
+    }
+  }, [selfOnly, rangeValid, rangeFrom, rangeTo, addToast, t]);
+
+  useEffect(() => { fetchAll(); }, [fetchAll]);
+  useEffect(() => {
+    if (selfOnly) return undefined;
+    const events = ['task_created', 'task_updated', 'task_deleted', 'task_assigned', 'task_submitted', 'task_claimed', 'task_validated', 'task_returned'];
+    const unsubs = events.map((eventName) => subscribe(eventName, () => {
+      void fetchAll();
+      setDetailsRefresh((key) => key + 1);
+    }));
+    return () => unsubs.forEach((unsub) => unsub());
+  }, [subscribe, fetchAll, selfOnly]);
 
   function handlePresetChange(preset) {
     setDatePreset(preset);
@@ -89,22 +106,20 @@ export default function ReportsPage() {
     setSeniorPage(1);
   }
 
-  async function handleExport(format) {
-    setExporting(format);
+  async function downloadReport(key, path, fileName) {
+    setExporting(key);
     try {
-      const token = localStorage.getItem('tc_token');
-      const params = new URLSearchParams({ from, to, format });
-      const resp = await fetch(`${getApiBaseUrl()}/reports/export?${params}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const resp = await apiFetch(path);
       if (!resp.ok) throw new Error(t('reports.exportFailed'));
       const blob = await resp.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `report_${from}_${to}.${format === 'pdf' ? 'pdf' : 'xlsx'}`;
+      a.download = fileName;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       addToast(t('reports.exportSuccess'), 'success');
     } catch (err) {
       addToast(err.message, 'error');
@@ -113,7 +128,16 @@ export default function ReportsPage() {
     }
   }
 
-  if (loading) return <div className="empty-state"><p>{t('common.loading')}</p></div>;
+  function handleExport(format) {
+    const params = new URLSearchParams({ from: rangeFrom, to: rangeTo, format });
+    return downloadReport(format, `/reports/export?${params}`,
+      `rapport-${rangeFrom || 'debut'}-${rangeTo || 'fin'}.${format === 'pdf' ? 'pdf' : 'xlsx'}`);
+  }
+
+  const languageName = (value) => t(`reports.languageNames.${value}`, { defaultValue: value });
+  const formatLanguages = (row) => row.translation_pairs?.length
+    ? row.translation_pairs.map(({ source_language, target_language }) => `${languageName(source_language)} → ${languageName(target_language)}`).join(' / ')
+    : row.source_language && row.target_language ? `${languageName(row.source_language)} → ${languageName(row.target_language)}` : '—';
 
   // Build pie chart data from overview counts
   const pieData = overview
@@ -123,7 +147,7 @@ export default function ReportsPage() {
     : [];
 
   const langData = byLanguage.slice(0, 10).map(l => ({
-    name: `${l.source_language} → ${l.target_language}`,
+    name: formatLanguages(l),
     count: l.count
   }));
 
@@ -138,15 +162,15 @@ export default function ReportsPage() {
             <div className="topbar-title reports-topbar-title">{t('reports.title')}</div>
           </div>
 
-          <div className="topbar-actions reports-topbar-actions">
-            <button className="btn btn-ghost btn-sm" onClick={fetchAll}>↻ {t('common.refresh')}</button>
-            <button className="btn btn-ghost btn-sm" onClick={() => handleExport('excel')} disabled={exporting === 'excel'}>
+          {!selfOnly && <div className="topbar-actions reports-topbar-actions">
+            <button className="btn btn-ghost btn-sm" onClick={() => { void fetchAll(); setDetailsRefresh((key) => key + 1); }}>↻ {t('common.refresh')}</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => handleExport('excel')} disabled={Boolean(exporting) || !rangeValid}>
               {exporting === 'excel' ? '...' : '📊 Excel'}
             </button>
-            <button className="btn btn-primary btn-sm" onClick={() => handleExport('pdf')} disabled={exporting === 'pdf'}>
+            <button className="btn btn-primary btn-sm" onClick={() => handleExport('pdf')} disabled={Boolean(exporting) || !rangeValid}>
               {exporting === 'pdf' ? '...' : '📄 PDF'}
             </button>
-          </div>
+          </div>}
         </div>
 
         <div className="reports-topbar-actions-wrap">
@@ -154,17 +178,23 @@ export default function ReportsPage() {
             <DateRangeFilter
               t={t}
               preset={datePreset}
-              from={from}
-              to={to}
+              from={rangeFrom}
+              to={rangeTo}
               onPresetChange={handlePresetChange}
-              onFromChange={(value) => { setDatePreset('custom'); setFrom(value); setTranslatorPage(1); setSeniorPage(1); }}
-              onToChange={(value) => { setDatePreset('custom'); setTo(value); setTranslatorPage(1); setSeniorPage(1); }}
+              onFromChange={(value) => { setDatePreset('custom'); setFrom(value); setTo(rangeTo); setTranslatorPage(1); setSeniorPage(1); }}
+              onToChange={(value) => { setDatePreset('custom'); setFrom(rangeFrom); setTo(value); setTranslatorPage(1); setSeniorPage(1); }}
             />
           </div>
         </div>
       </div>
 
       <div className="page-body reports-page">
+        <IndividualReport from={rangeFrom} to={rangeTo} selfOnly={selfOnly} exporting={exporting} onExport={downloadReport} />
+        {canViewFinancials && !selfOnly && (
+          <FinancialReports refreshKey={detailsRefresh} exporting={exporting} onExport={downloadReport} formatLanguages={formatLanguages} />
+        )}
+        {!selfOnly && rangeValid && (
+          loading ? <p role="status">{t('common.loading')}</p> : <>
 
         {/* Overview KPI Cards */}
         {overview && (
@@ -321,6 +351,7 @@ export default function ReportsPage() {
             )}
           </div>
         </div>
+        </>)}
       </div>
     </>
   );

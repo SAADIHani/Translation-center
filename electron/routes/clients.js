@@ -8,7 +8,9 @@ const {
   attachTranslationPairs,
   ensureClientMasterDocument,
   getDataAbsolutePath,
+  getReferencedTaskFilePaths,
   rebuildClientMasterDocument,
+  taskFilePathKey,
   upsertClient,
 } = require('../taskHelpers');
 const { DATA_DIR } = require('../paths');
@@ -141,7 +143,7 @@ router.delete('/:id', (req, res) => {
     .run(new Date().toISOString(), client.id);
   db.prepare('DELETE FROM clients WHERE id=?').run(client.id);
 
-  if (client.master_document_path) {
+  if (client.master_document_path && !getReferencedTaskFilePaths(db).has(taskFilePathKey(client.master_document_path))) {
     const absPath = getDataAbsolutePath(client.master_document_path);
     if (fs.existsSync(absPath)) {
       try { fs.unlinkSync(absPath); } catch (_) {}

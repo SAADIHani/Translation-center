@@ -5,28 +5,35 @@ const path = require('path');
 const fs = require('fs');
 const { getDb, ensureTaskSchemaUpToDate } = require('../db');
 const { requireAuth, requireFinance } = require('../middleware');
+const { getTaskDeadlineUrgency } = require('../deadlineUrgency');
 const { taskForRole } = require('../financePermissions');
 const { DATA_DIR } = require('../paths');
 const {
   attachTranslationPairs,
   capitalizeFirstText,
-  getClientTranslationFileDefaults,
+  getReferencedTaskFilePaths,
+  getTaskTranslationFileDefaults,
   getClientWorkspaceDefaults,
-  buildDocParagraphs,
   computeFileHash,
-  extractFileText,
   getDataAbsolutePath,
   getTaskOriginalsFolderDefaults,
   joinRelativeStoragePath,
   parseTranslationPairs,
   replaceTaskTranslationPairs,
   summarizeTranslationPairs,
+  taskFilePathKey,
   upsertClient,
   writeWordFile,
 } = require('../taskHelpers');
 
 const { canAccessTask } = require('../middleware');
 const { captureUndo, getUndoAction, undoTaskAction } = require('../taskUndo');
+const {
+  archiveTranslationVersion,
+  listTranslationVersions,
+  getTranslationVersion,
+  deleteTranslationVersions,
+} = require('../translationVersions');
 
 router.use(requireAuth);
 router.use((req, res, next) => {
@@ -61,12 +68,12 @@ function sanitize(str) {
   return str.toLowerCase().replace(/[^a-z0-9_\-]/g, '_').replace(/_+/g, '_').slice(0, 60);
 }
 
-function makeSafeFileName(originalName, takenNames = new Set()) {
+function makeSafeFileName(originalName, takenNames = new Set(), isOnDisk = () => false) {
   const ext = path.extname(originalName || '').toLowerCase() || '.doc';
   const baseName = sanitize(path.basename(originalName || 'document', ext)) || 'document';
   let fileName = `${baseName}${ext}`;
   let index = 1;
-  while (takenNames.has(fileName)) {
+  while (takenNames.has(fileName) || isOnDisk(fileName)) {
     fileName = `${baseName}_${index}${ext}`;
     index += 1;
   }
@@ -93,11 +100,12 @@ function parseDocumentEntries(rawValue) {
   }
   return parsed.map((entry) => ({
     document_type_id: entry?.document_type_id ? Number(entry.document_type_id) : null,
+    upload_id: entry?.upload_id,
   }));
 }
 
-function resolveDocumentEntries(db, rawValue, uploadedFileCount) {
-  const entries = parseDocumentEntries(rawValue);
+function resolveDocumentEntries(db, rawValue, uploadedFileCount, replay) {
+  const entries = Array.isArray(rawValue) ? rawValue : parseDocumentEntries(rawValue);
   if (entries.length === 0) {
     return Array.from({ length: uploadedFileCount }, () => null);
   }
@@ -112,6 +120,7 @@ function resolveDocumentEntries(db, rawValue, uploadedFileCount) {
   `);
 
   return entries.map((entry) => {
+    if (replay?.has(entry.upload_id)) return null;
     if (!Number.isInteger(entry.document_type_id) || entry.document_type_id <= 0) {
       throw new Error('Each uploaded file must have a selected document');
     }
@@ -131,20 +140,22 @@ function insertOriginalTaskFile(db, {
   uploadedBy,
   uploadedAt,
   documentType,
+  uploadId = null,
 }) {
   db.prepare(`
     INSERT INTO task_files (
-      task_id, file_type, file_name, file_path, original_name,
+      task_id, file_type, file_name, file_path, original_name, original_upload_id,
       document_type_id, document_type_name, document_type_category_key, document_type_category_label,
       uploaded_by, uploaded_at
     )
-    VALUES (?,?,?,?,?,?,?,?,?,?,?)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
   `).run(
     taskId,
     'original',
     fileName,
     storagePath,
     originalName || fileName,
+    uploadId,
     documentType?.id || null,
     documentType?.name || null,
     documentType?.category_key || null,
@@ -158,9 +169,57 @@ function isWordFile(fileName) {
   return ['.doc', '.docx'].includes(path.extname(fileName || '').toLowerCase());
 }
 
-function replaceFileIfExists(absPath) {
-  if (fs.existsSync(absPath)) {
-    fs.unlinkSync(absPath);
+const translationWrites = new Map();
+
+function withTranslationWrite(taskId, operation) {
+  const key = Number(taskId);
+  const write = (translationWrites.get(key) || Promise.resolve()).catch(() => {}).then(operation);
+  translationWrites.set(key, write);
+  const release = () => {
+    if (translationWrites.get(key) === write) translationWrites.delete(key);
+  };
+  write.then(release, release);
+  return write;
+}
+
+function stageTranslationFile(destPath) {
+  const destinationDir = path.dirname(destPath);
+  fs.mkdirSync(destinationDir, { recursive: true });
+  // Stage on the destination volume so replacing a saved file is atomic even
+  // when the Windows service data and document folders live on different drives.
+  const stageDir = fs.mkdtempSync(path.join(destinationDir, '.translation-'));
+  const stagePath = path.join(stageDir, path.basename(destPath));
+  return {
+    path: stagePath,
+    commit: () => fs.renameSync(stagePath, destPath),
+    cleanup: () => { try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch (_) {} },
+  };
+}
+
+function getCurrentTranslationFile(db, taskId) {
+  return db.prepare(`
+    SELECT * FROM task_files WHERE task_id=? AND file_type='translated'
+    ORDER BY uploaded_at DESC, id DESC LIMIT 1
+  `).get(taskId);
+}
+
+function archiveReplacedTranslation(task, current, previousPath, previousHash, nextHash) {
+  if (!previousHash || previousHash === nextHash) return;
+  archiveTranslationVersion(task, {
+    absPath: previousPath,
+    fileName: current?.file_name || path.basename(previousPath),
+    uploadedAt: current?.uploaded_at,
+    fileHash: previousHash,
+  });
+}
+
+function recordTranslationFile(db, taskId, file, actorId, uploadedAt, existing) {
+  if (existing) {
+    db.prepare('UPDATE task_files SET file_name=?, file_path=?, uploaded_at=? WHERE id=?')
+      .run(file.fileName, file.filePath, uploadedAt, existing.id);
+  } else {
+    db.prepare('INSERT INTO task_files (task_id, file_type, file_name, file_path, uploaded_by, uploaded_at) VALUES (?,?,?,?,?,?)')
+      .run(taskId, 'translated', file.fileName, file.filePath, actorId, uploadedAt);
   }
 }
 
@@ -197,12 +256,38 @@ function buildTaskFilePayload(file) {
   };
 }
 
-function taskSelectSql(extraWhere = '') {
+const validationNoteFields = `
+  vn.note as validation_note,
+  vn.updated_at as validation_note_updated_at,
+  vn_author.name as validation_note_by_name
+`;
+
+const validationNoteJoins = `
+  LEFT JOIN task_validation_notes vn ON vn.task_id = t.id AND t.status = 'validating'
+  LEFT JOIN users vn_author ON vn.updated_by = vn_author.id
+`;
+
+const taskListActivityFields = `
+  CASE WHEN t.assigned_to IS NOT NULL THEN (
+    SELECT MAX(strftime('%Y-%m-%dT%H:%M:%fZ', a.created_at))
+    FROM alerts a WHERE a.task_id = t.id AND a.alert_type = 'assignment'
+  ) END AS assigned_at,
+  NULLIF(MAX(
+    COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', t.updated_at), ''),
+    COALESCE((SELECT MAX(strftime('%Y-%m-%dT%H:%M:%fZ', vf.uploaded_at))
+      FROM task_files vf WHERE vf.task_id = t.id AND vf.file_type = 'translated'), ''),
+    COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', vn.updated_at), '')
+  ), '') AS last_activity_at
+`;
+
+function taskSelectSql(extraWhere = '', extraFields = '') {
   return `
     SELECT t.*,
       u1.name as assigned_to_name,
       u2.name as validated_by_name,
       u3.name as created_by_name,
+      ${validationNoteFields},
+      ${extraFields}
       c.full_name as client_full_name,
       c.phone as client_directory_phone,
       c.phone2 as client_directory_phone2,
@@ -228,6 +313,7 @@ function taskSelectSql(extraWhere = '') {
     LEFT JOIN users u1 ON t.assigned_to = u1.id
     LEFT JOIN users u2 ON t.validated_by = u2.id
     LEFT JOIN users u3 ON t.created_by = u3.id
+    ${validationNoteJoins}
     LEFT JOIN clients c ON t.client_id = c.id
     LEFT JOIN delivery_companies dc ON t.completion_delivery_company_id = dc.id
     LEFT JOIN (
@@ -255,11 +341,22 @@ function canUseReceptionTaskActions(user) {
   return ['admin', 'reception', 'senior'].includes(user?.role);
 }
 
+function taskResponseForRole(task, user) {
+  const response = taskForRole({ ...task, deadline_urgency: getTaskDeadlineUrgency(task) }, user.role);
+  // A validation note is a handoff to reception, separate from translator feedback.
+  if (!canUseReceptionTaskActions(user)) {
+    delete response.validation_note;
+    delete response.validation_note_updated_at;
+    delete response.validation_note_by_name;
+  }
+  return response;
+}
+
 function getActingWorkerId(user, task) {
   return user?.role === 'admin' ? user.id : task?.assigned_to;
 }
 
-const REASSIGNABLE_TASK_STATUSES = new Set(['advance_paid', 'assigned', 'in_progress', 'returned']);
+const REASSIGNABLE_TASK_STATUSES = new Set(['advance_paid', 'assigned', 'in_progress', 'paused', 'returned']);
 
 function getWorkerRoleLabel(role) {
   if (role === 'senior') return 'Senior translator';
@@ -297,14 +394,13 @@ function pruneEmptyDirectories(startPath, stopPath) {
 function deleteTaskFilesFromDisk(db, taskId) {
   const files = db.prepare('SELECT file_path FROM task_files WHERE task_id=?').all(taskId);
   const storageRoot = getDataAbsolutePath('storage');
-  const countOtherReferences = db.prepare('SELECT COUNT(*) as c FROM task_files WHERE file_path=? AND task_id<>?');
+  const otherPaths = getReferencedTaskFilePaths(db, { excludingTaskId: taskId });
 
   files.forEach((file) => {
     const filePath = String(file?.file_path || '').trim();
     if (!filePath) return;
 
-    const otherRefs = countOtherReferences.get(filePath, taskId);
-    if ((otherRefs?.c || 0) > 0) return;
+    if (otherPaths.has(taskFilePathKey(filePath))) return;
 
     const absPath = getDataAbsolutePath(filePath);
     if (!fs.existsSync(absPath)) return;
@@ -389,7 +485,7 @@ router.get('/', (req, res) => {
   const role = req.user.role;
   const userId = req.user.id;
 
-  let sql = taskSelectSql();
+  let sql = taskSelectSql('', `${taskListActivityFields},`);
   const params = [];
 
   // Assigned tasks and submitted work remain visible throughout the workflow.
@@ -403,7 +499,51 @@ router.get('/', (req, res) => {
   if (status) { sql += ' AND t.status=?'; params.push(status); }
   sql += ' ORDER BY t.created_at DESC';
   const tasks = attachTranslationPairs(db, db.prepare(sql).all(...params));
-  res.json(tasks.map(task => taskForRole(task, req.user.role)));
+  res.json(tasks.map(task => taskResponseForRole(task, req.user)));
+});
+
+// Search a deliberately limited index; task details and file permissions
+// still use the existing per-task access checks.
+router.get('/research', (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  if (req.user.role !== 'translator') return res.status(403).json({ error: 'Forbidden' });
+  const normalize = (value) => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const tokens = normalize(String(req.query.q || '').slice(0, 120)).replace(/^#/, '').split(/\s+/).filter(Boolean);
+  if (!tokens.length) return res.json([]);
+
+  const db = getDb();
+  const matches = [];
+  const records = db.prepare(`
+    SELECT t.id, t.client_name, t.status, t.source_language, t.target_language,
+      t.document_count, t.created_at, t.deadline, t.completion_recipient_type,
+      ${taskListActivityFields},
+      (SELECT group_concat(v.document_type_name, ' · ') FROM (
+        SELECT DISTINCT f.document_type_name FROM task_files f
+        WHERE f.task_id = t.id AND f.file_type = 'original'
+          AND f.document_type_name IS NOT NULL
+        ORDER BY f.document_type_name COLLATE NOCASE
+      ) v) AS document_types,
+      (SELECT group_concat(p.source_language || ' → ' || p.target_language, ' | ') FROM (
+        SELECT source_language, target_language FROM task_translation_pairs
+        WHERE task_id = t.id ORDER BY sort_order, id
+      ) p) AS language_pairs_summary
+    FROM tasks t
+    ${validationNoteJoins}
+    WHERE (t.assigned_to IS NULL OR t.assigned_to <> ?)
+      AND NOT EXISTS (
+        SELECT 1 FROM task_work_records w WHERE w.task_id = t.id
+          AND w.user_id = ? AND w.work_type = 'translation'
+      )
+    ORDER BY t.created_at DESC, t.id DESC
+  `);
+  for (const task of records.iterate(req.user.id, req.user.id)) {
+    const searchable = normalize([task.id, String(task.id).padStart(4, '0'), task.client_name,
+      task.document_types, task.language_pairs_summary, task.source_language, task.target_language].join(' '));
+    if (tokens.every((token) => searchable.includes(token))) {
+      matches.push({ ...task, deadline_urgency: getTaskDeadlineUrgency(task), research_only: true });
+    }
+  }
+  res.json(matches);
 });
 
 // GET /api/tasks/validation-queue — all in_review tasks (not locked to someone else)
@@ -415,25 +555,34 @@ router.get('/validation-queue', (req, res) => {
     SELECT t.*,
       (SELECT group_concat(file_name || ' ' || COALESCE(original_name, '') || ' ' || COALESCE(document_type_name, ''), ' ') FROM task_files WHERE task_id=t.id) as file_search_text,
       u1.name as assigned_to_name,
-      u3.name as created_by_name
+      u3.name as created_by_name,
+      ${validationNoteFields}
     FROM tasks t
     LEFT JOIN users u1 ON t.assigned_to = u1.id
     LEFT JOIN users u3 ON t.created_by = u3.id
+    ${validationNoteJoins}
     WHERE t.status IN ('in_review','validating')
     AND (t.validated_by IS NULL OR t.validated_by = ?)
     ORDER BY t.created_at DESC
   `).all(userId));
-  res.json(tasks.map(task => taskForRole(task, req.user.role)));
+  res.json(tasks.map(task => taskResponseForRole(task, req.user)));
 });
 
 // GET /api/tasks/:id
 router.get('/:id', (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
   const db = getDb();
   const rawTask = db.prepare(taskSelectSql(' AND t.id=?')).get(req.params.id);
   if (!rawTask) return res.status(404).json({ error: 'Not found' });
   const task = attachTranslationPairs(db, [rawTask])[0];
 
-  const files = db.prepare('SELECT * FROM task_files WHERE task_id=? ORDER BY file_type ASC, uploaded_at ASC, id ASC').all(task.id)
+  const files = db.prepare(`
+    SELECT * FROM task_files WHERE task_id=?
+    ORDER BY file_type ASC,
+      CASE WHEN file_type='translated' THEN uploaded_at END DESC,
+      CASE WHEN file_type='translated' THEN id END DESC,
+      uploaded_at ASC, id ASC
+  `).all(task.id)
     .map(buildTaskFilePayload);
   const payments = db.prepare(`
     SELECT p.*, u.name as confirmed_by_name
@@ -457,7 +606,7 @@ router.get('/:id', (req, res) => {
     ? db.prepare('SELECT * FROM clients WHERE id=?').get(task.client_id)
     : null;
 
-  res.json(taskForRole({ ...task, client, files, history, feedbacks, payments, undo_action: getUndoAction(db, task.id, req.user) }, req.user.role));
+  res.json(taskResponseForRole({ ...task, client, files, history, feedbacks, payments, undo_action: getUndoAction(db, task.id, req.user) }, req.user));
 });
 
 router.patch('/:id/undo', (req, res) => {
@@ -717,53 +866,97 @@ router.put('/:id', requireFinance, (req, res) => {
 });
 
 router.post('/:id/upload-originals', upload.fields([{ name: 'files', maxCount: 20 }, { name: 'file', maxCount: 1 }]), (req, res) => {
-  if (!canUseReceptionTaskActions(req.user)) {
-    return res.status(403).json({ error: 'Admin, reception, or senior only' });
-  }
-
+  const uploadedFiles = getUploadedOriginalFiles(req);
   try {
+    if (!canUseReceptionTaskActions(req.user)) {
+      return res.status(403).json({ error: 'Admin, reception, or senior only' });
+    }
     const db = getDb();
     const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
     if (!task) return res.status(404).json({ error: 'Not found' });
 
-    const uploadedFiles = getUploadedOriginalFiles(req);
     if (uploadedFiles.length === 0) {
       return res.status(400).json({ error: 'No files uploaded' });
     }
 
-    const documentEntries = resolveDocumentEntries(db, req.body?.document_entries, uploadedFiles.length);
+    const entries = parseDocumentEntries(req.body?.document_entries);
+    const uploadIds = new Set();
+    for (const entry of entries) {
+      if (entry.upload_id === undefined || entry.upload_id === null) continue;
+      if (typeof entry.upload_id !== 'string' || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(entry.upload_id)) {
+        return res.status(400).json({ error: 'Invalid original file upload ID' });
+      }
+      entry.upload_id = entry.upload_id.toLowerCase();
+      if (uploadIds.has(entry.upload_id)) {
+        return res.status(400).json({ error: 'Duplicate original file upload ID' });
+      }
+      uploadIds.add(entry.upload_id);
+    }
+
     const originalFolder = getTaskOriginalsFolderDefaults(task, task.id);
-    fs.mkdirSync(originalFolder.absPath, { recursive: true });
+    const addedPaths = [];
+    let newFileCount;
+    try {
+      newFileCount = db.transaction(() => {
+        const findUpload = db.prepare(
+          'SELECT 1 FROM task_files WHERE task_id=? AND original_upload_id=?',
+        );
+        const replay = new Set([...uploadIds].filter((uploadId) => findUpload.get(task.id, uploadId)));
+        const documentEntries = resolveDocumentEntries(db, entries, uploadedFiles.length, replay);
+        if (replay.size === uploadedFiles.length) return 0;
 
-    const takenNames = new Set(
-      db.prepare("SELECT file_name FROM task_files WHERE task_id=? AND file_type='original'").all(task.id).map((file) => file.file_name),
-    );
-    const now = new Date().toISOString();
+        fs.mkdirSync(originalFolder.absPath, { recursive: true });
+        const takenNames = new Set(
+          db.prepare("SELECT file_name FROM task_files WHERE task_id=? AND file_type='original'")
+            .all(task.id).map((file) => file.file_name.toLowerCase()),
+        );
+        const now = new Date().toISOString();
+        uploadedFiles.forEach((file, index) => {
+          const uploadId = entries[index]?.upload_id || null;
+          if (replay.has(uploadId)) return;
 
-    uploadedFiles.forEach((file, index) => {
-      const safeName = makeSafeFileName(file.originalname, takenNames);
-      const destPath = path.join(originalFolder.absPath, safeName);
-      fs.renameSync(file.path, destPath);
+          const safeName = makeSafeFileName(file.originalname, takenNames,
+            (name) => fs.existsSync(path.join(originalFolder.absPath, name)));
+          const destPath = path.join(originalFolder.absPath, safeName);
+          // The API publishes the file only when its DB record commits. Copy
+          // exclusively so it works across disks and never replaces a file.
+          fs.copyFileSync(file.path, destPath, fs.constants.COPYFILE_EXCL);
+          addedPaths.push(destPath);
 
-      insertOriginalTaskFile(db, {
-        taskId: task.id,
-        storagePath: joinRelativeStoragePath(originalFolder.filePath, safeName),
-        fileName: safeName,
-        originalName: file.originalname,
-        uploadedBy: req.user.id,
-        uploadedAt: now,
-        documentType: documentEntries[index],
-      });
-    });
+          insertOriginalTaskFile(db, {
+            taskId: task.id,
+            storagePath: joinRelativeStoragePath(originalFolder.filePath, safeName),
+            fileName: safeName,
+            originalName: file.originalname,
+            uploadedBy: req.user.id,
+            uploadedAt: now,
+            documentType: documentEntries[index],
+            uploadId,
+          });
+        });
 
-    db.prepare('UPDATE tasks SET updated_at=? WHERE id=?').run(now, task.id);
-    db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
-      .run(task.id, req.user.id, task.status, task.status, `${uploadedFiles.length} original file(s) uploaded`, now);
+        db.prepare('UPDATE tasks SET updated_at=? WHERE id=?').run(now, task.id);
+        db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
+          .run(task.id, req.user.id, task.status, task.status, `${addedPaths.length} original file(s) uploaded`, now);
+        return addedPaths.length;
+      }).immediate();
+    } catch (error) {
+      for (const filePath of addedPaths) {
+        try { fs.unlinkSync(filePath); } catch (cleanupError) {
+          console.warn('[tasks:upload-originals] rollback cleanup failed', cleanupError);
+        }
+      }
+      throw error;
+    }
 
-    req.io.emit('task_updated', { taskId: task.id, status: task.status });
+    if (newFileCount) req.io.emit('task_updated', { taskId: task.id, status: task.status });
     res.json({ ok: true, count: uploadedFiles.length });
   } catch (error) {
     res.status(400).json({ error: error.message });
+  } finally {
+    for (const file of uploadedFiles) {
+      try { fs.unlinkSync(file.path); } catch (_) {}
+    }
   }
 });
 
@@ -1031,6 +1224,28 @@ router.patch('/:id/start', (req, res) => {
   res.json({ ok: true });
 });
 
+function changeWorkState(fromStatus, toStatus, historyNote) {
+  return (req, res) => {
+    const db = getDb();
+    const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
+    if (!task) return res.status(404).json({ error: 'Not found' });
+    if (!canPerformTaskWorkAction(req.user, task)) {
+      return res.status(403).json({ error: 'Only the assigned worker or an admin can pause or resume this task' });
+    }
+    if (task.status !== fromStatus) return res.status(409).json({ error: 'This task has already changed. Refresh the task and try again.' });
+
+    const now = new Date().toISOString();
+    db.prepare('UPDATE tasks SET status=?, updated_at=? WHERE id=?').run(toStatus, now, task.id);
+    db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
+      .run(task.id, req.user.id, fromStatus, toStatus, historyNote, now);
+    req.io.emit('task_updated', { taskId: task.id, status: toStatus });
+    return res.json({ ok: true });
+  };
+}
+
+router.patch('/:id/pause', changeWorkState('in_progress', 'paused', 'Translation paused'));
+router.patch('/:id/resume', changeWorkState('paused', 'in_progress', 'Translation resumed'));
+
 // PATCH /api/tasks/:id/rework — assigned worker resumes a returned task
 router.patch('/:id/rework', (req, res) => {
   const db = getDb();
@@ -1106,11 +1321,52 @@ router.patch('/:id/claim', (req, res) => {
   const now = new Date().toISOString();
   db.prepare('UPDATE tasks SET status=?, validated_by=?, updated_at=? WHERE id=?')
     .run('validating', req.user.id, now, task.id);
+  db.prepare('DELETE FROM task_validation_notes WHERE task_id=?').run(task.id);
   db.prepare('INSERT INTO task_history (task_id, changed_by, old_status, new_status, note, changed_at) VALUES (?,?,?,?,?,?)')
     .run(task.id, req.user.id, 'in_review', 'validating', `Claimed by senior ${req.user.id}`, now);
 
   req.io.emit('task_claimed', { taskId: task.id, seniorId: req.user.id });
   res.json({ ok: true });
+});
+
+// PATCH /api/tasks/:id/validation-note — hand off missing items to reception
+router.patch('/:id/validation-note', (req, res) => {
+  if (!['admin', 'senior'].includes(req.user.role)) {
+    return res.status(403).json({ error: 'Only the assigned senior reviewer or an admin can edit the validation note' });
+  }
+  const db = getDb();
+  const task = db.prepare('SELECT id, status, validated_by FROM tasks WHERE id=?').get(req.params.id);
+  if (!task) return res.status(404).json({ error: 'Not found' });
+  if (req.user.role === 'senior' && Number(task.validated_by) !== Number(req.user.id)) {
+    return res.status(403).json({ error: 'Only the assigned senior reviewer or an admin can edit the validation note' });
+  }
+  if (task.status !== 'validating') {
+    return res.status(409).json({ error: 'The task is no longer in validation' });
+  }
+  if (typeof req.body?.note !== 'string' || req.body.note.trim().length > 2000) {
+    return res.status(400).json({ error: 'The validation note must be text with at most 2000 characters' });
+  }
+
+  const note = req.body.note.trim();
+  const updatedAt = note ? new Date().toISOString() : null;
+  if (note) {
+    db.prepare(`
+      INSERT INTO task_validation_notes (task_id, note, updated_at, updated_by)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(task_id) DO UPDATE SET
+        note = excluded.note, updated_at = excluded.updated_at, updated_by = excluded.updated_by
+    `).run(task.id, note, updatedAt, req.user.id);
+  } else {
+    db.prepare('DELETE FROM task_validation_notes WHERE task_id=?').run(task.id);
+  }
+
+  req.io.emit('task_updated', { taskId: task.id, status: task.status });
+  res.json({
+    ok: true,
+    validation_note: note || null,
+    validation_note_updated_at: updatedAt,
+    validation_note_by_name: note ? req.user.name : null,
+  });
 });
 
 // PATCH /api/tasks/:id/approve — senior or admin approves
@@ -1144,7 +1400,7 @@ router.patch('/:id/approve', (req, res) => {
   res.json({ ok: true });
 });
 
-// PATCH /api/tasks/:id/complete — admin/reception marks final completion after full payment
+// PATCH /api/tasks/:id/complete — finance staff mark final completion after full payment
 router.patch('/:id/complete', requireFinance, async (req, res) => {
   if (!canUseReceptionTaskActions(req.user)) {
     return res.status(403).json({ error: 'Admin, reception, or senior only' });
@@ -1246,175 +1502,197 @@ router.patch('/:id/return', (req, res) => {
   res.json({ ok: true });
 });
 
-// POST /api/tasks/:id/upload-translation — translator uploads/saves translated file
-router.post('/:id/upload-translation', upload.single('file'), (req, res) => {
-  const db = getDb();
-  const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
-  if (!task || !req.file) {
-    console.warn('[tasks:upload-translation] missing-task-or-file', {
-      taskId: req.params.id,
-      hasTask: Boolean(task),
-      hasFile: Boolean(req.file),
-      originalName: req.file?.originalname || '',
-    });
-    return res.status(400).json({ error: 'Missing task or file' });
+// Previous versions are immutable downloads; recovering a copy does not replace
+// the task's current translation or interrupt another person's Word session.
+router.get('/:id/translation-versions', (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const task = getDb().prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
+  if (!task) return res.status(404).json({ error: 'Not found' });
+  if (!canAccessTask(req.user, task)) return res.status(403).json({ error: 'Forbidden' });
+  try {
+    return res.json({ versions: listTranslationVersions(task) });
+  } catch (error) {
+    console.error('[tasks:translation-versions] list failed', error);
+    return res.status(500).json({ error: 'Could not read the translation version history.' });
   }
+});
 
-  const now = new Date().toISOString();
-  const ext = path.extname(req.file.originalname) || '.docx';
-  const translationFile = getClientTranslationFileDefaults(task, ext);
-  fs.mkdirSync(translationFile.clientDir, { recursive: true });
-
-  const safeName = translationFile.fileName;
-  const destPath = translationFile.absPath;
-  replaceFileIfExists(destPath);
-  fs.renameSync(req.file.path, destPath);
-
-  const filePath = translationFile.filePath;
-  console.info('[tasks:upload-translation] saving', {
-    taskId: task.id,
-    incomingName: req.file.originalname,
-    safeName,
-    filePath,
-    destination: destPath,
-  });
-
-  // update or insert translated file record
-  const existing = db.prepare("SELECT * FROM task_files WHERE task_id=? AND file_type='translated'").get(task.id);
-  if (existing) {
-    if (existing.file_path && existing.file_path !== filePath) {
-      const existingAbsPath = getDataAbsolutePath(existing.file_path);
-      if (existingAbsPath !== destPath && fs.existsSync(existingAbsPath)) {
-        try { fs.unlinkSync(existingAbsPath); } catch (_) {}
+router.get('/:id/translation-versions/:versionId', (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const task = getDb().prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
+  if (!task) return res.status(404).json({ error: 'Not found' });
+  if (!canAccessTask(req.user, task)) return res.status(403).json({ error: 'Forbidden' });
+  try {
+    const version = getTranslationVersion(task, req.params.versionId);
+    if (!version) return res.status(404).json({ error: 'Translation version not found' });
+    res.type(path.extname(version.fileName) || 'application/octet-stream');
+    return res.download(version.absPath, version.fileName, {
+      cacheControl: false, etag: false, lastModified: false, dotfiles: 'allow',
+    }, (error) => {
+      if (!error) return;
+      if (res.headersSent) {
+        res.destroy(error);
+        return;
       }
-    }
-    db.prepare('UPDATE task_files SET file_name=?, file_path=?, uploaded_at=? WHERE id=?')
-      .run(safeName, filePath, now, existing.id);
-  } else {
-    db.prepare('INSERT INTO task_files (task_id, file_type, file_name, file_path, uploaded_by, uploaded_at) VALUES (?,?,?,?,?,?)')
-      .run(task.id, 'translated', safeName, filePath, req.user.id, now);
+      res.status(error.statusCode === 404 ? 404 : 500).json({ error: 'Could not download this translation version.' });
+    });
+  } catch (error) {
+    console.error('[tasks:translation-versions] download failed', error);
+    return res.status(500).json({ error: 'Could not read this translation version.' });
   }
+});
 
-  console.info('[tasks:upload-translation] saved', {
-    taskId: task.id,
-    filePath,
-  });
-  req.io.emit('task_updated', { taskId: task.id, status: task.status });
-  res.json({
-    ok: true,
-    path: filePath,
-    fileName: safeName,
-    uploadedAt: now,
-    fileHash: computeFileHash(destPath),
-  });
+// POST /api/tasks/:id/upload-translation — translator uploads/saves translated file
+router.post('/:id/upload-translation', upload.single('file'), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Missing file' });
+
+  try {
+    return await withTranslationWrite(req.params.id, () => {
+      const db = getDb();
+      const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
+      if (!task) return res.status(404).json({ error: 'Not found' });
+      if (!canAccessTask(req.user, task)) return res.status(403).json({ error: 'Forbidden' });
+
+      const expectedHash = req.body?.expected_file_hash;
+      if (expectedHash !== undefined && expectedHash !== '' && (typeof expectedHash !== 'string' || !/^[\da-f]{64}$/i.test(expectedHash))) {
+        return res.status(400).json({ error: 'Invalid expected file hash' });
+      }
+
+      const existing = getCurrentTranslationFile(db, task.id);
+      const ext = path.extname(req.file.originalname).toLowerCase() || '.docx';
+      const existingFileName = path.extname(existing?.file_name || '').toLowerCase() === ext ? existing.file_name : undefined;
+      const target = getTaskTranslationFileDefaults(task, ext, existingFileName);
+      const currentPath = existing ? getDataAbsolutePath(existing.file_path) : target.absPath;
+      const fileHash = computeFileHash(req.file.path);
+      const currentHash = fs.existsSync(currentPath) ? computeFileHash(currentPath) : '';
+
+      if (expectedHash !== undefined) {
+        if (currentHash !== expectedHash.toLowerCase() && currentHash !== fileHash) {
+          return res.status(409).json({
+            error: 'The server already has a different version of this translation. Your local edits were not overwritten.',
+            code: 'translation_conflict',
+            fileHash: currentHash || null,
+          });
+        }
+      }
+
+      if (existing?.file_path === target.filePath && currentHash === fileHash) {
+        return res.json({
+          ok: true, path: target.filePath, fileName: target.fileName, uploadedAt: existing.uploaded_at, fileHash,
+        });
+      }
+
+      const stage = stageTranslationFile(target.absPath);
+      try {
+        fs.copyFileSync(req.file.path, stage.path);
+        archiveReplacedTranslation(task, existing, currentPath, currentHash, fileHash);
+        // The destination can already exist after an interrupted migration,
+        // even though the database still points at a different path.
+        if (currentPath !== target.absPath && fs.existsSync(target.absPath)) {
+          const destinationHash = computeFileHash(target.absPath);
+          if (destinationHash !== currentHash) {
+            archiveReplacedTranslation(task, null, target.absPath, destinationHash, fileHash);
+          }
+        }
+        stage.commit();
+      } finally {
+        stage.cleanup();
+      }
+
+      const uploadedAt = new Date().toISOString();
+      recordTranslationFile(db, task.id, target, req.user.id, uploadedAt, existing);
+      req.io.emit('task_updated', { taskId: task.id, status: task.status });
+      return res.json({ ok: true, path: target.filePath, fileName: target.fileName, uploadedAt, fileHash });
+    });
+  } catch (error) {
+    console.error('[tasks:upload-translation] save failed', error);
+    return res.status(500).json({ error: 'Could not save the translation on the server. Please try again.' });
+  } finally {
+    try { fs.unlinkSync(req.file.path); } catch (_) {}
+  }
 });
 
 // POST /api/tasks/:id/prepare-translation
-// Reuses the client's shared translation file, or creates it from the first original.
+// Opens this task's translation file, or creates its initial Word document.
 router.post('/:id/prepare-translation', async (req, res) => {
-  const db = getDb();
-  const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
-  if (!task) return res.status(404).json({ error: 'Not found' });
-
-  // If a Word translated file already exists, just return it. Older builds may
-  // have created translated.pdf/txt/etc.; replace those with a Word work file.
-  let currentTranslatedFile = db.prepare("SELECT * FROM task_files WHERE task_id=? AND file_type='translated'").get(task.id);
-
   try {
-    const originalFiles = db.prepare(`
-      SELECT *
-      FROM task_files
-      WHERE task_id=? AND file_type='original'
-      ORDER BY uploaded_at ASC, id ASC
-    `).all(task.id);
-    if (originalFiles.length === 0) return res.status(404).json({ error: 'No original file' });
+    return await withTranslationWrite(req.params.id, async () => {
+      const db = getDb();
+      const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
+      if (!task) return res.status(404).json({ error: 'Not found' });
+      if (!canAccessTask(req.user, task)) return res.status(403).json({ error: 'Forbidden' });
 
-    const translationPairs = attachTranslationPairs(db, [task])[0]?.translation_pairs || [];
-    const original = originalFiles[0];
-    const originalExt = path.extname(original.file_name || '').toLowerCase();
-    const canCopyOriginal = originalFiles.length === 1 && translationPairs.length <= 1 && originalExt === '.docx';
-    const ext = '.docx';
-    const translationFile = getClientTranslationFileDefaults(task, ext);
-    const safeName = translationFile.fileName;
-    const destPath = translationFile.absPath;
-    const filePath = translationFile.filePath;
-    const now = new Date().toISOString();
-    fs.mkdirSync(translationFile.clientDir, { recursive: true });
-
-    if (currentTranslatedFile && isWordFile(currentTranslatedFile.file_name)) {
-      const existingAbsPath = getDataAbsolutePath(currentTranslatedFile.file_path);
-      if (!fs.existsSync(existingAbsPath)) {
-        db.prepare('DELETE FROM task_files WHERE id=?').run(currentTranslatedFile.id);
-        currentTranslatedFile = null;
-      } else if (path.extname(currentTranslatedFile.file_name || '').toLowerCase() === '.docx') {
-        return res.json(buildTranslationFilePayload({
-          absPath: existingAbsPath,
-          filePath: currentTranslatedFile.file_path,
-          fileName: currentTranslatedFile.file_name,
-          uploadedAt: currentTranslatedFile.uploaded_at || now,
-        }));
-      } else {
-        if (!fs.existsSync(destPath)) {
-          const existingText = await extractFileText(existingAbsPath, currentTranslatedFile.file_name);
-          await writeWordFile(destPath, buildDocParagraphs(existingText));
+      const existing = getCurrentTranslationFile(db, task.id);
+      if (existing && isWordFile(existing.file_name)) {
+        const existingAbsPath = getDataAbsolutePath(existing.file_path);
+        if (!fs.existsSync(existingAbsPath)) {
+          return res.status(404).json({ error: 'The saved translation is missing from the server. It was not replaced with the original.' });
         }
-        db.prepare('UPDATE task_files SET file_name=?, file_path=?, uploaded_at=? WHERE id=?')
-          .run(safeName, filePath, now, currentTranslatedFile.id);
-        return res.json(buildTranslationFilePayload({
-          absPath: destPath,
-          filePath,
-          fileName: safeName,
-          uploadedAt: now,
-        }));
-      }
-    }
 
-    if (!currentTranslatedFile && fs.existsSync(destPath)) {
-      db.prepare('INSERT INTO task_files (task_id, file_type, file_name, file_path, uploaded_by, uploaded_at) VALUES (?,?,?,?,?,?)')
-        .run(task.id, 'translated', safeName, filePath, req.user.id, now);
-      return res.json(buildTranslationFilePayload({
-        absPath: destPath,
-        filePath,
-        fileName: safeName,
-        uploadedAt: now,
-      }));
-    }
-
-    if (!fs.existsSync(destPath)) {
-      if (canCopyOriginal) {
-        const originalAbsPath = getDataAbsolutePath(original.file_path);
-        fs.copyFileSync(originalAbsPath, destPath);
-      } else {
-        await writeWordFile(destPath);
-      }
-    }
-
-    if (currentTranslatedFile) {
-      if (currentTranslatedFile.file_path && currentTranslatedFile.file_path !== filePath) {
-        const existingAbsPath = getDataAbsolutePath(currentTranslatedFile.file_path);
-        if (existingAbsPath !== destPath && fs.existsSync(existingAbsPath)) {
-          try { fs.unlinkSync(existingAbsPath); } catch (_) {}
+        const target = getTaskTranslationFileDefaults(task, path.extname(existing.file_name), existing.file_name);
+        if (target.filePath !== existing.file_path) {
+          // Legacy versions pointed multiple tasks at one file. Copy existing
+          // bytes and leave the old path intact for the other tasks that use it.
+          if (!fs.existsSync(target.absPath)) {
+            const stage = stageTranslationFile(target.absPath);
+            try {
+              fs.copyFileSync(existingAbsPath, stage.path);
+              stage.commit();
+            } finally {
+              stage.cleanup();
+            }
+          } else {
+            archiveReplacedTranslation(task, existing, existingAbsPath, computeFileHash(existingAbsPath), computeFileHash(target.absPath));
+          }
+          recordTranslationFile(db, task.id, target, req.user.id, existing.uploaded_at, existing);
         }
+        return res.json(buildTranslationFilePayload({ ...target, uploadedAt: existing.uploaded_at }));
       }
-      db.prepare('UPDATE task_files SET file_name=?, file_path=?, uploaded_at=? WHERE id=?')
-        .run(safeName, filePath, now, currentTranslatedFile.id);
-    } else {
-      db.prepare('INSERT INTO task_files (task_id, file_type, file_name, file_path, uploaded_by, uploaded_at) VALUES (?,?,?,?,?,?)')
-        .run(task.id, 'translated', safeName, filePath, req.user.id, now);
-    }
 
-    res.json(buildTranslationFilePayload({
-      absPath: destPath,
-      filePath,
-      fileName: safeName,
-      uploadedAt: now,
-    }));
+      const originalFiles = db.prepare(`
+        SELECT * FROM task_files WHERE task_id=? AND file_type='original'
+        ORDER BY uploaded_at ASC, id ASC
+      `).all(task.id);
+      if (!originalFiles.length) return res.status(404).json({ error: 'No original file' });
+
+      const target = getTaskTranslationFileDefaults(task);
+      const existingAbsPath = existing ? getDataAbsolutePath(existing.file_path) : null;
+      if (!fs.existsSync(target.absPath)) {
+        const original = originalFiles[0];
+        const translationPairs = attachTranslationPairs(db, [task])[0]?.translation_pairs || [];
+        const canCopyOriginal = originalFiles.length === 1 && translationPairs.length <= 1
+          && path.extname(original.file_name || '').toLowerCase() === '.docx';
+        const stage = stageTranslationFile(target.absPath);
+        try {
+          if (canCopyOriginal) {
+            fs.copyFileSync(getDataAbsolutePath(original.file_path), stage.path);
+          } else {
+            await writeWordFile(stage.path);
+            const currentTask = db.prepare('SELECT * FROM tasks WHERE id=?').get(task.id);
+            if (!currentTask) return res.status(404).json({ error: 'Not found' });
+            if (!canAccessTask(req.user, currentTask)) return res.status(403).json({ error: 'Forbidden' });
+          }
+          if (existingAbsPath && fs.existsSync(existingAbsPath)) {
+            archiveReplacedTranslation(task, existing, existingAbsPath, computeFileHash(existingAbsPath), computeFileHash(stage.path));
+          }
+          stage.commit();
+        } finally {
+          stage.cleanup();
+        }
+      } else if (existingAbsPath && existingAbsPath !== target.absPath && fs.existsSync(existingAbsPath)) {
+        archiveReplacedTranslation(task, existing, existingAbsPath, computeFileHash(existingAbsPath), computeFileHash(target.absPath));
+      }
+
+      const uploadedAt = new Date().toISOString();
+      recordTranslationFile(db, task.id, target, req.user.id, uploadedAt, existing);
+      return res.json(buildTranslationFilePayload({ ...target, uploadedAt }));
+    });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: err.message });
   }
 });
 
-// PATCH /api/tasks/:id/cancel — admin or reception only
+// PATCH /api/tasks/:id/cancel — finance staff only
 // Body: { reason: string }
 // If advance was already paid, automatically creates a refund record.
 router.patch('/:id/cancel', requireFinance, (req, res) => {
@@ -1478,7 +1756,7 @@ router.delete('/:id', (req, res) => {
   }
 
   const db = getDb();
-  const task = db.prepare('SELECT id, client_name, storage_path FROM tasks WHERE id=?').get(req.params.id);
+  const task = db.prepare('SELECT id, client_name, storage_path, created_at FROM tasks WHERE id=?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Not found' });
 
   try {
@@ -1492,12 +1770,18 @@ router.delete('/:id', (req, res) => {
       db.prepare('DELETE FROM task_undo WHERE task_id=?').run(taskId);
       db.prepare('DELETE FROM task_work_records WHERE task_id=?').run(taskId);
       db.prepare('DELETE FROM task_history WHERE task_id=?').run(taskId);
+      db.prepare('DELETE FROM task_validation_notes WHERE task_id=?').run(taskId);
       db.prepare('DELETE FROM task_translation_pairs WHERE task_id=?').run(taskId);
       db.prepare('DELETE FROM task_files WHERE task_id=?').run(taskId);
       db.prepare('DELETE FROM tasks WHERE id=?').run(taskId);
     });
 
     deleteTaskRecords(task.id);
+    try {
+      deleteTranslationVersions(task);
+    } catch (error) {
+      console.error('[tasks] deleted task version cleanup failed:', error);
+    }
 
     if (task.storage_path) {
       pruneEmptyDirectories(getDataAbsolutePath(task.storage_path), getDataAbsolutePath('storage'));
@@ -1518,7 +1802,7 @@ router.get('/:id/translation-abspath', (req, res) => {
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Not found' });
 
-  const file = db.prepare("SELECT * FROM task_files WHERE task_id=? AND file_type='translated'").get(task.id);
+  const file = getCurrentTranslationFile(db, task.id);
   if (!file) return res.status(404).json({ error: 'No translation file' });
 
   const absPath = getDataAbsolutePath(file.file_path);

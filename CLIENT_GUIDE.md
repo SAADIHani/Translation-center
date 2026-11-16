@@ -42,16 +42,18 @@ Le point d'entrée et de sortie du bureau. Peut :
 Voit uniquement **ses propres tâches**. Peut :
 - consulter les tâches qui lui sont attribuées
 - ouvrir l'éditeur intégré pour travailler sur la traduction
+- mettre en pause une traduction en cours, puis la reprendre pour pouvoir la soumettre
 - soumettre la traduction terminée pour relecture
+- rechercher une tâche non attribuée avec **Rechercher dans toutes les tâches** dans la liste ; les résultats de référence donnent les informations essentielles sans ouvrir le dossier
 
 ### Senior (Relecteur / Validateur)
 Responsable de la qualité. Peut :
 - voir la file d'attente des traductions à valider
 - approuver une traduction (passe à l'étape suivante)
 - retourner une traduction au traducteur avec un commentaire (correction demandée)
-- consulter les rapports d’activité et de productivité, sans données financières
-
-Les seniors n’ont pas accès à la caisse, aux dépenses, aux prix, aux paiements ni aux soldes. La création des tâches avec tarification et les opérations d’encaissement, de remise finale ou de remboursement restent réservées à l’administration et à la réception.
+- consulter les rapports financiers, d’activité et de productivité
+- consulter la caisse et enregistrer des dépenses
+- créer des tâches avec tarification, enregistrer les paiements, gérer la remise finale et enregistrer les remboursements liés aux annulations
 
 ---
 
@@ -69,6 +71,8 @@ Quand un client dépose un document, celui-ci suit un parcours bien défini :
 7. Validée               → Le senior approuve
 8. Terminée              → Le client récupère le document, paie le solde
 ```
+
+Pendant l’étape **En validation**, le senior chargé de la relecture peut ajouter une **Note de validation** pour indiquer ce qu’il manque. La réception voit la note dans la liste des tâches et dans les détails, où elle peut ajouter les pièces demandées à la même tâche. La note ne change pas le statut.
 
 À tout moment, une tâche peut aussi être :
 - **Retournée** : le senior demande des corrections au traducteur
@@ -97,26 +101,28 @@ Le logiciel :
 
 ## 5. La Caisse
 
-Une vue dédiée à la trésorerie quotidienne, accessible à l'administrateur :
+Une vue dédiée à la trésorerie quotidienne, accessible à l’administration, à la réception et aux seniors :
 
 - **Paiements reçus** des clients (toutes les tâches confondues)
 - **Dépenses** du bureau (loyer, fournitures, salaires, etc.) — saisies à la main
 - **Remboursements** versés aux clients
 - **Solde courant** mis à jour en temps réel
 
-Avec filtres par date pour voir « la journée », « la semaine », « le mois ».
+Avec filtres par date pour voir « la journée », « la semaine », « le mois ». Seule l’administration peut modifier ou supprimer une dépense déjà enregistrée.
 
 ---
 
 ## 6. Les Rapports
 
-Réservés à l'administrateur. Tous filtrables par période :
+Les rapports globaux sont accessibles à l’administration et aux seniors :
 
 - **Vue d'ensemble** : nombre de tâches, chiffre d'affaires, encaissé, restant dû
 - **Par période** : évolution dans le temps (graphique)
 - **Par langue** : quelles paires de langues rapportent le plus
 - **Productivité des traducteurs** : nombre de tâches, volume traduit, délais moyens
 - **Productivité des seniors** : traductions personnelles et travaux des autres personnes révisés par chaque senior, comptés une seule fois par tâche
+
+Les exports sont en français. Le **rapport individuel** est disponible en PDF pour chaque administrateur, senior ou traducteur, selon la date de soumission ou de validation. Chaque traducteur peut exporter son propre rapport. Les rapports globaux comprennent aussi les **clients avec un solde à payer** et les **livraisons prévues ou remises au transporteur**, par mois.
 
 Idéal pour les revues mensuelles ou la prise de décision (recrutement, tarification, etc.).
 
@@ -155,6 +161,8 @@ Chaque tâche peut avoir :
 
 Le logiciel sait ouvrir ces fichiers directement depuis l'interface (bouton « ouvrir le dossier ») pour que les utilisateurs n'aient pas à chercher dans l'explorateur Windows.
 
+Depuis les détails d’une tâche, la réception peut ouvrir **Documents et impression** pour imprimer la traduction ou un original depuis l’application de bureau. Si le fichier s’ouvre dans une visionneuse, utilisez **Ctrl+P** (**Cmd+P** sur Mac).
+
 Un éditeur intégré permet aussi de travailler sur la traduction sans avoir à ouvrir Word.
 
 ---
@@ -162,7 +170,7 @@ Un éditeur intégré permet aussi de travailler sur la traduction sans avoir à
 ## 10. Notifications & alertes
 
 Le logiciel signale automatiquement :
-- les tâches en retard
+- les tâches non validées dont la date de retrait approche dans les deux jours ou est dépassée ; le signalement s’arrête dès la validation
 - les tâches qui attendent depuis trop longtemps une action
 - les soldes impayés
 
@@ -254,6 +262,7 @@ Si vous souhaitez aller plus loin, voici des fonctionnalités qui peuvent être 
 
 - Les traducteurs conservent dans **Tâches** la liste de leurs travaux soumis ou terminés, même après une réattribution. Le filtre **Toutes les dates** permet de retrouver les anciens travaux.
 - La recherche accepte les éléments du nom complet, le numéro de tâche, les noms et types de fichiers, les téléphones, les langues et les notes. Le tri propose les dates croissantes/décroissantes et les noms de A à Z/Z à A.
+- Dans **Tâches**, choisissez la date utilisée pour la période : création, attribution, dernière modification, ou attribution et modification.
 - À la création, renseignez le **nombre de documents réels** : deux PDF représentant le recto et le verso d'un document comptent comme un document. Ce nombre ne dépend pas des fichiers importés.
 - Dans **Rapports**, sélectionnez le mois ou une période personnalisée. Comme dans la liste des tâches, la productivité utilise la date de création, la personne actuellement assignée et le nombre actuel de documents. Seules les tâches en révision, en validation, validées ou terminées sont comptées. Le rapport senior additionne ses traductions personnelles et les travaux des autres personnes qu'il révise : par exemple, 30 + 15 + 20 = 65 documents. Chaque tâche compte une seule fois par personne, même si elle révise son propre travail. Les exports PDF et Excel utilisent les mêmes calculs.
 - Les anciens travaux sans nombre connu sont signalés ; leur nombre de documents peut être renseigné dans les détails de la tâche. Les exports PDF et Excel comprennent les tableaux de productivité.
@@ -265,10 +274,14 @@ Les fiches clients et tâches proposent deux téléphones facultatifs. Les mobil
 
 La réception peut choisir **Scanner ou importer** après avoir sélectionné le type de document. La numérisation directe nécessite l'application Windows et un scanner compatible détecté ; les fichiers déjà numérisés peuvent être importés sur les autres plateformes.
 
+Dans l’application de bureau, un clic droit dans un champ permet de couper, copier, coller ou tout sélectionner.
+
+Pour les originaux d’une tâche, sélectionnez tous les fichiers à joindre. Tradexa les envoie par lots et affiche la progression. Si l’envoi s’arrête, restez sur la page et réessayez pour envoyer les fichiers restants. La limite est de 25 Mo par fichier.
+
 Les deux formulaires de dépenses permettent de joindre des factures PDF ou images, ou de les numériser dans l'application Windows. Les justificatifs sont téléchargeables dans les détails de la dépense ; l'administrateur peut les ajouter ou les retirer lors d'une modification. Limite : 20 fichiers par envoi, 25 Mo par fichier.
 
 ## Frais de livraison et annulation d'une action
 
-À la création, choisissez **Société de livraison**, puis saisissez séparément les frais de traduction du bureau et les frais de livraison. Par exemple, **2 000 DA + 1 000 DA = 3 000 DA** à payer. Les détails et rapports affichent les deux montants séparément.
+À la création, choisissez **Société de livraison** : le champ des frais apparaît sous le transporteur. Saisissez séparément les frais de traduction du bureau et les frais de livraison. Par exemple, **2 000 DA + 1 000 DA = 3 000 DA** à payer. Les détails et rapports affichent les deux montants séparément.
 
-Dans les détails d'une tâche, **Annuler la dernière action** permet de revenir sur une attribution, un début/reprise de travail, une soumission, une prise en révision, une validation, un retour, une clôture, une annulation de tâche ou une opération de paiement. Chacun peut revenir sur sa propre dernière action ; l'administrateur peut revenir sur celles des autres. Le bouton disparaît si une modification ultérieure empêche un retour sûr. Annuler une clôture supprime son paiement final automatique ; annuler une annulation de tâche retire son remboursement automatique. L'historique garde la trace du retour. La suppression définitive de tâches ou fichiers et les changements de contenu d'un fichier ne font pas partie de ce mécanisme.
+Dans les détails d'une tâche, **Annuler la dernière action** permet de revenir sur une attribution, un début, une pause ou une reprise du travail, une soumission, une prise en révision, une validation, un retour, une clôture, une annulation de tâche ou une opération de paiement. Chacun peut revenir sur sa propre dernière action ; l'administrateur peut revenir sur celles des autres. Il n’y a pas de limite de temps : le bouton disparaît seulement si une modification ultérieure empêche un retour sûr. Les sauvegardes de fichiers et les rappels de retrait ne bloquent pas l’annulation. Annuler une clôture supprime son paiement final automatique ; annuler une annulation de tâche retire son remboursement automatique. L’historique garde la trace du retour. La suppression définitive de tâches ou fichiers et les changements de contenu d’un fichier ne font pas partie de ce mécanisme.

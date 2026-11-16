@@ -62,10 +62,15 @@ export default function ParametersPage() {
   const [documentTypeName, setDocumentTypeName] = useState('');
   const [editingDocumentTypeId, setEditingDocumentTypeId] = useState(null);
   const [documentTypeBusy, setDocumentTypeBusy] = useState(false);
-  const documentTypesByCategory = useMemo(
-    () => buildDocumentTypeGroups(documentCatalog),
-    [documentCatalog],
-  );
+  const catalogLocale = i18n.resolvedLanguage;
+  const documentTypesByCategory = useMemo(() => {
+    const groups = buildDocumentTypeGroups(documentCatalog);
+    const collator = new Intl.Collator(catalogLocale, { sensitivity: 'base', numeric: true });
+    for (const items of groups.values()) {
+      items.sort((a, b) => collator.compare(a.name, b.name));
+    }
+    return groups;
+  }, [documentCatalog, catalogLocale]);
   const catalogQuery = normalizeSearch(catalogSearch);
   const visibleCatalogGroups = useMemo(() => documentCatalog.categories.map((category) => {
     const allItems = documentTypesByCategory.get(category.key) || [];

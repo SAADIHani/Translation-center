@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react';
 import { io } from 'socket.io-client';
+import { api } from '../api';
+import i18n from '../i18n';
 import { useAuth } from './AuthContext';
 import { getSocketBaseUrl, getInstallSecret } from '../utils/serverConfig';
 
@@ -42,7 +44,23 @@ export function SocketProvider({ children }) {
   }, []);
 
   useEffect(() => {
+    setOverdueCount(0);
     if (!user) return;
+    let active = true;
+    let countTimer;
+    let countRequest = 0;
+    const updateDeadlineCount = () => {
+      clearTimeout(countTimer);
+      countTimer = setTimeout(async () => {
+        const request = ++countRequest;
+        try {
+          const alerts = await api.getAlerts('overdue');
+          if (active && request === countRequest) {
+            setOverdueCount(new Set(alerts.filter((alert) => alert.alert_type === 'overdue').map((alert) => alert.task_id)).size);
+          }
+        } catch {}
+      }, 150);
+    };
     const socketBase = getSocketBaseUrl();
     const token = (() => {
       try { return localStorage.getItem('tc_token') || ''; } catch { return ''; }
@@ -53,6 +71,8 @@ export function SocketProvider({ children }) {
       extraHeaders: { 'X-Install-Secret': getInstallSecret() },
     });
     socketRef.current = socket;
+    socket.on('connect', updateDeadlineCount);
+    const countInterval = setInterval(updateDeadlineCount, 60 * 1000);
 
     const activationRequired = (data) => {
       window.dispatchEvent(new CustomEvent('activation:required', { detail: data }));
@@ -64,13 +84,17 @@ export function SocketProvider({ children }) {
       }
     });
 
-    socket.on('overdue_alert', ({ taskId, clientName }) => {
-      setOverdueCount((c) => c + 1);
-      addToast(`Overdue: ${clientName} (Task #${taskId})`, 'error');
-      dispatch('overdue_alert', { taskId, clientName });
+    socket.on('overdue_alert', ({ taskId, clientName, urgency }) => {
+      updateDeadlineCount();
+      addToast(urgency === 'due_soon'
+        ? i18n.t('tasks.pickupSoonAlert', { clientName, taskId, defaultValue: 'Pickup approaching: {{clientName}} (task #{{taskId}})' })
+        : i18n.t('tasks.pickupOverdueAlert', { clientName, taskId, defaultValue: 'Overdue: {{clientName}} (task #{{taskId}})' }),
+      urgency === 'due_soon' ? 'warning' : 'error');
+      dispatch('overdue_alert', { taskId, clientName, urgency });
     });
 
     socket.on('task_assigned', (data) => {
+      updateDeadlineCount();
       if (
         ['translator', 'senior', 'admin'].includes(user.role)
         && Number(data.assignedTo) === Number(user.id)
@@ -81,6 +105,7 @@ export function SocketProvider({ children }) {
     });
 
     socket.on('task_updated', (data) => {
+      updateDeadlineCount();
       dispatch('task_updated', data);
     });
 
@@ -103,6 +128,7 @@ export function SocketProvider({ children }) {
     });
 
     socket.on('task_validated', (data) => {
+      updateDeadlineCount();
       addToast(`Task #${data.taskId} validated`, 'success');
       dispatch('task_validated', data);
     });
@@ -118,13 +144,20 @@ export function SocketProvider({ children }) {
     });
 
     socket.on('task_deleted', (data) => {
+      updateDeadlineCount();
       if (['admin', 'reception', 'senior'].includes(user.role)) {
         addToast(`Task #${data.taskId} deleted`, 'warning');
       }
       dispatch('task_deleted', data);
     });
 
-    return () => socket.disconnect();
+    updateDeadlineCount();
+    return () => {
+      active = false;
+      clearInterval(countInterval);
+      clearTimeout(countTimer);
+      socket.disconnect();
+    };
   }, [user, addToast, dispatch]);
 
   return (

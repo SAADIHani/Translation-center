@@ -205,7 +205,7 @@ router.get('/expenses', (req, res) => {
   }
 });
 
-// ── POST /api/caisse/expenses — admin, reception ────────────────────────────
+// ── POST /api/caisse/expenses — admin, reception, senior ────────────────────
 router.post('/expenses', invoiceUpload, (req, res) => {
   try {
     const { amount, category } = req.body;

@@ -42,7 +42,7 @@ export default function ValidationQueuePage() {
 
   // Auto-refresh when tasks change via socket
   useEffect(() => {
-    const events = ['task_submitted', 'task_claimed', 'task_validated', 'task_returned', 'task_updated', 'task_deleted'];
+    const events = ['task_submitted', 'task_claimed', 'task_validated', 'task_returned', 'task_updated', 'task_deleted', 'overdue_alert'];
     const unsubs = events.map(ev => subscribe(ev, fetchQueue));
     return () => unsubs.forEach(fn => fn());
   }, [subscribe, fetchQueue]);
@@ -59,8 +59,6 @@ export default function ValidationQueuePage() {
       setClaiming(null);
     }
   }
-
-  const isOverdue = (task) => task.deadline && new Date(task.deadline) < new Date();
 
   const filteredTasks = sortTasks(tasks.filter(task => isWithinDateRange(task.created_at, from, to) && matchesTaskSearch(task, search)), sort);
   const myTasks = filteredTasks.filter(t => t.validated_by === user.id);
@@ -117,7 +115,6 @@ export default function ValidationQueuePage() {
                 <TaskQueueCard
                   key={task.id}
                   task={task}
-                  isOverdue={isOverdue(task)}
                   isMine={true}
                   claiming={claiming}
                   onOpen={() => navigate(`/tasks/${task.id}`)}
@@ -149,7 +146,6 @@ export default function ValidationQueuePage() {
                   <TaskQueueCard
                     key={task.id}
                     task={task}
-                    isOverdue={isOverdue(task)}
                     isMine={false}
                     claiming={claiming}
                     onClaim={() => handleClaim(task.id)}
@@ -167,7 +163,8 @@ export default function ValidationQueuePage() {
   );
 }
 
-function TaskQueueCard({ task, isOverdue, isMine, claiming, onClaim, onOpen, t }) {
+function TaskQueueCard({ task, isMine, claiming, onClaim, onOpen, t }) {
+  const urgency = task.deadline_urgency;
   return (
     <div className="card" style={{ padding: '16px 20px', cursor: 'pointer' }} onClick={onOpen}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
@@ -177,9 +174,13 @@ function TaskQueueCard({ task, isOverdue, isMine, claiming, onClaim, onOpen, t }
               #{String(task.id).padStart(4, '0')}
             </span>
             <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-1)' }}>{capitalizeFirst(task.client_name)}</span>
-            {isOverdue && (
-              <span style={{ background: 'var(--red)', color: '#fff', borderRadius: 4, padding: '1px 6px', fontSize: 10, fontWeight: 700 }}>
-                ⚠ {t('tasks.overdue', 'Overdue')}
+            {urgency && (
+              <span style={{
+                background: urgency === 'overdue' ? 'var(--red-soft)' : 'var(--yellow-soft)',
+                color: urgency === 'overdue' ? 'var(--red)' : 'var(--yellow)',
+                borderRadius: 4, padding: '1px 6px', fontSize: 10, fontWeight: 700,
+              }}>
+                ⚠ {urgency === 'overdue' ? t('tasks.overdue', 'Overdue') : t('tasks.pickupSoon', 'Pickup soon')}
               </span>
             )}
           </div>
