@@ -18,8 +18,6 @@ import { formatDeadlineForDisplay } from '../utils/deadlines';
 
 // Tabs visible per role
 const ADMIN_STATUSES      = ['all','received','advance_paid','assigned','in_progress','paused','in_review','validating','validated','completed','returned','cancelled'];
-const TRANSLATOR_STATUSES = ['all','assigned','in_progress','paused','in_review','validating','validated','completed','returned','cancelled'];
-const SENIOR_STATUSES     = ADMIN_STATUSES;
 const ASSIGNEE_ALL = 'all';
 const ASSIGNEE_UNASSIGNED = '__unassigned';
 
@@ -33,9 +31,6 @@ export default function TasksPage() {
   const [tasks, setTasks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [researchEnabled, setResearchEnabled] = useState(false);
-  const [researchRevision, setResearchRevision] = useState(0);
-  const [researchResult, setResearchResult] = useState({ query: '', tasks: [], failed: false });
   const {
     activeTab, setActiveTab, search, setSearch, sort, setSort, page, setPage,
     datePreset, setDatePreset, dateBasis, setDateBasis, from, setFrom, to, setTo,
@@ -45,16 +40,7 @@ export default function TasksPage() {
     assigneeFilter: ASSIGNEE_ALL, showOverdueOnly: false, page: 1,
   });
 
-  const canResearch = user.role === 'translator';
-  const researchActive = canResearch && researchEnabled;
-  const researchQuery = researchActive ? search.trim().slice(0, 120) : '';
-  const researchPending = Boolean(researchQuery && researchResult.query !== researchQuery);
-  const researchTasks = researchQuery && !researchPending ? researchResult.tasks : [];
-
-  const STATUSES =
-    canResearch && !researchActive ? TRANSLATOR_STATUSES :
-    user.role === 'senior'     ? SENIOR_STATUSES :
-    ADMIN_STATUSES; // admin + reception
+  const STATUSES = ADMIN_STATUSES;
   const canViewFinancialColumns = canAccessFinance(user.role);
 
   const fetchTasks = useCallback(async ({ showLoading = true, notifyError = false } = {}) => {
@@ -75,38 +61,19 @@ export default function TasksPage() {
 
   useEffect(() => { fetchTasks(); }, [fetchTasks]);
 
-  useEffect(() => {
-    if (!researchQuery) {
-      setResearchResult({ query: '', tasks: [], failed: false });
-      return undefined;
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
-      try {
-        const results = await api.researchTasks(researchQuery, { signal: controller.signal });
-        if (!controller.signal.aborted) setResearchResult({ query: researchQuery, tasks: results, failed: false });
-      } catch {
-        if (!controller.signal.aborted) setResearchResult({ query: researchQuery, tasks: [], failed: true });
-      }
-    }, 250);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [researchQuery, researchRevision, user.id]);
-
   // Auto-refresh on any task-related socket event
   useEffect(() => {
     const events = ['task_assigned', 'task_updated', 'task_created', 'task_submitted', 'task_claimed', 'task_validated', 'task_returned', 'task_deleted', 'overdue_alert'];
     const unsubs = events.map((eventName) => subscribe(eventName, () => {
       fetchTasks({ showLoading: false });
-      if (researchQuery) setResearchRevision((value) => value + 1);
     }));
     return () => unsubs.forEach(fn => fn());
-  }, [subscribe, fetchTasks, researchQuery]);
+  }, [subscribe, fetchTasks]);
 
   async function handleRefresh() {
     setRefreshing(true);
     try {
       const ok = await fetchTasks({ showLoading: false, notifyError: true });
-      if (researchQuery) setResearchRevision((value) => value + 1);
       if (ok) {
         addToast(t('tasks.listRefreshed', 'Task list refreshed'), 'success');
       }
@@ -148,14 +115,10 @@ export default function TasksPage() {
 
   const deadlineUrgency = (task) => task.deadline_urgency;
 
-  const listedTasks = useMemo(() => {
-    if (researchTasks.length === 0) return tasks;
-    const taskIds = new Set(tasks.map((task) => task.id));
-    return [...tasks, ...researchTasks.filter((result) => !taskIds.has(result.id))];
-  }, [tasks, researchTasks]);
+  const listedTasks = tasks;
 
   const matchesVisibleFiltersWithoutStatus = (task) => {
-    const matchSearch = task.research_only || matchesTaskSearch(task, search);
+    const matchSearch = matchesTaskSearch(task, search);
     const inPeriod = (date) => isWithinDateRange(date, from, to);
     const lastUpdated = task.last_activity_at || task.updated_at;
     const matchDate = showOverdueOnly || (!from && !to) || (
@@ -165,7 +128,7 @@ export default function TasksPage() {
       inPeriod(task.created_at)
     );
     const matchAssignee =
-      canResearch || assigneeFilter === ASSIGNEE_ALL ||
+      assigneeFilter === ASSIGNEE_ALL ||
       (assigneeFilter === ASSIGNEE_UNASSIGNED
         ? !task.assigned_to
         : String(task.assigned_to) === assigneeFilter);
@@ -251,8 +214,8 @@ export default function TasksPage() {
           <div className="search-bar">
             <span style={{ color: 'var(--text-3)' }}>🔍</span>
             <input
-              aria-label={t(researchActive ? 'tasks.researchSearchHint' : 'tasks.searchPlaceholder')}
-              placeholder={t(researchActive ? 'tasks.researchPlaceholder' : 'tasks.searchPlaceholder')}
+              aria-label={t('tasks.searchPlaceholder')}
+              placeholder={t('tasks.searchPlaceholder')}
               value={search}
               onChange={e => { setSearch(e.target.value); setPage(1); }}
             />
@@ -286,14 +249,7 @@ export default function TasksPage() {
             onToChange={(value) => { setDatePreset('custom'); setTo(value); setPage(1); }}
           />
           <TaskSortSelect value={sort} onChange={value => { setSort(value); setPage(1); }} />
-          {canResearch && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-              <input type="checkbox" checked={researchEnabled}
-                onChange={e => { setResearchEnabled(e.target.checked); setActiveTab('all'); setPage(1); }} />
-              <span>{t('tasks.researchAllTasks')}</span>
-            </label>
-          )}
-          {user.role !== 'translator' && (
+          {(
             <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ color: 'var(--text-3)', fontSize: 12, fontWeight: 600 }}>
                 {t('tasks.assigneeFilter')}
@@ -316,11 +272,7 @@ export default function TasksPage() {
           )}
         </div>
 
-        {researchActive && <p className="text-sm text-muted" role="status" style={{ marginBottom: 12 }}>
-          {!researchQuery ? t('tasks.researchSearchHint')
-            : researchPending ? t('common.loading')
-              : researchResult.failed ? t('tasks.researchFailed') : t('tasks.researchReferenceHint')}
-        </p>}
+
 
         <div className="tabs">
           {STATUSES.map(s => (
@@ -348,6 +300,7 @@ export default function TasksPage() {
                     <th>{t('tasks.client')}</th>
                     <th>{t('tasks.languages')}</th>
                     <th>{t('tasks.documentCount')}</th>
+                    <th>{t('tasks.creationDate')}</th>
                     <th>{t('tasks.deadline')}</th>
                     {canViewFinancialColumns && <th>{t('tasks.totalPrice')}</th>}
                     {canViewFinancialColumns && <th>{t('tasks.remaining')}</th>}
@@ -358,19 +311,11 @@ export default function TasksPage() {
                 </thead>
                 <tbody>
                   {pageItems.map((task, index) => (
-                    <tr key={task.id} style={{ cursor: task.research_only ? undefined : 'pointer' }}
-                      onClick={task.research_only ? undefined : () => navigate(`/tasks/${task.id}`)}>
-                      <td className="text-sm text-muted">{researchActive ? String(task.id).padStart(4, '0') : (currentPage - 1) * 12 + index + 1}</td>
+                    <tr key={task.id} style={{ cursor: 'pointer' }}
+                      onClick={() => navigate(`/tasks/${task.id}`)}>
+                      <td className="text-sm text-muted">{(currentPage - 1) * 12 + index + 1}</td>
                       <td>
                         <div className="font-bold">{capitalizeFirst(task.client_name)}</div>
-                        {task.research_only && task.document_types && (
-                          <div className="text-sm text-muted">{task.document_types}</div>
-                        )}
-                        {task.research_only && task.created_at && (
-                          <div className="text-sm text-muted">
-                            {t('tasks.creationDate')}: <time dateTime={task.created_at}>{new Date(task.created_at).toLocaleDateString()}</time>
-                          </div>
-                        )}
                         {deadlineUrgency(task) && (
                           <div style={{ fontSize: 10, ...getDeadlineStyle(task), marginTop: 2 }}>
                             ⚠ {deadlineUrgency(task) === 'overdue'
@@ -381,6 +326,7 @@ export default function TasksPage() {
                       </td>
                       <td className="text-sm">{summarizeTranslationPairs(task)}</td>
                       <td className="text-sm font-bold">{task.document_count ?? t('tasks.countUnknown')}</td>
+                      <td className="text-sm text-muted">{formatDeadlineForDisplay(task.created_at)}</td>
                       <td className="text-sm text-muted" style={getDeadlineStyle(task)}>{formatDeadlineForDisplay(task.deadline)}</td>
                       {canViewFinancialColumns && <td className="text-sm text-muted">{(task.total_price || 0).toLocaleString()} {currency}</td>}
                       {canViewFinancialColumns && (
@@ -405,7 +351,7 @@ export default function TasksPage() {
                         <td className="text-sm text-muted">{task.assigned_to_name || '—'}</td>
                       )}
                       <td onClick={e => e.stopPropagation()}>
-                        {task.research_only ? <span className="text-sm text-muted">{t('tasks.researchOnly')}</span> : (
+                        {(
                           <button className="btn btn-ghost btn-sm" onClick={() => navigate(`/tasks/${task.id}`)}>
                             {t('common.details')}
                           </button>

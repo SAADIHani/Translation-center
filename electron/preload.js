@@ -2,6 +2,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
+  confirmAction: (payload) => ipcRenderer.invoke('dialog:confirmAction', payload),
+  focusInput: () => ipcRenderer.invoke('window:focusInput'),
 
   // Open system file-picker dialog
   openFile: (filters) => ipcRenderer.invoke('dialog:openFile', filters),

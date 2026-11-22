@@ -166,7 +166,7 @@
     "uploadFile": "رفع مستند",
     "uploadFiles": "رفع المستندات",
     "uploadFilesOptional": "رفع المستندات (اختياري)",
-    "uploadMoreOriginals": "إضافة ملفات أصلية أخرى",
+    "uploadMoreOriginals": "رفع",
     "uploadMoreOriginalsSubtitle": "أضف الملفات الأصلية واربطها بالنوع واسم المستند الصحيحين.",
     "originalsUploaded": "تم رفع المستندات الأصلية",
     "dropFile": "انقر أو اسحب ملفًا هنا",
@@ -394,6 +394,7 @@
     "searchPlaceholder": "بحث بالاسم أو البريد..."
   },
   "reports": {
+    "seniorSections": { "translation": "ترجماتها الشخصية", "correction": "تصحيحات ترجمات الآخرين" },
     "individualTitle": "تقرير العمل الفردي",
     "individualHelp": "نزّل ملف PDF بالفرنسية يتضمن تفاصيل المهام المنجزة وأعداد المستندات. تعتمد الفترة على تاريخ الإرسال للمراجعة أو الاعتماد.",
     "worker": "عضو الفريق",

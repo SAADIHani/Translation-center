@@ -1,3 +1,5 @@
+import { confirmAction } from '../utils/confirmAction';
+import { printTaskFile } from '../utils/printTaskFile';
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -201,6 +203,21 @@ export default function TaskDetailPage() {
   const [cancelReason, setCancelReason] = useState('');
   const [deletePassword, setDeletePassword] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
+  const [printingFileId, setPrintingFileId] = useState(null);
+  const printBusy = useRef(false);
+
+  async function handlePrintFile(fileId) {
+    if (printBusy.current) return;
+    printBusy.current = true;
+    setPrintingFileId(fileId);
+    try {
+      const result = await printTaskFile(id, fileId);
+      if (result.mode === 'viewer') addToast(t('editor.printViewerHelp', {
+        shortcut: window.electronAPI.platform === 'darwin' ? '⌘+P' : 'Ctrl+P',
+      }), 'info');
+    } catch (error) { addToast(error.message, 'error'); }
+    finally { printBusy.current = false; setPrintingFileId(null); }
+  }
   const [deliveryCompanies, setDeliveryCompanies] = useState([]);
   const [completionForm, setCompletionForm] = useState({
     recipient_type: 'client',
@@ -723,7 +740,7 @@ export default function TaskDetailPage() {
   }
 
   async function handleDeleteOriginalFile(fileEntry) {
-    if (!window.confirm(t('tasks.deleteFileConfirm', { name: fileEntry.file_name, defaultValue: 'Delete ' + fileEntry.file_name + '?' }))) {
+    if (!await confirmAction(t('tasks.deleteFileConfirm', { name: fileEntry.file_name, defaultValue: 'Delete ' + fileEntry.file_name + '?' }))) {
       return;
     }
 
@@ -921,6 +938,14 @@ export default function TaskDetailPage() {
                         ) : null}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+                        {user.role === 'reception' && (
+                          <button className="btn btn-primary btn-sm" type="button"
+                            disabled={printingFileId !== null || !window.electronAPI?.printDocument}
+                            title={!window.electronAPI?.printDocument ? t('editor.printDesktopOnly') : undefined}
+                            onClick={() => handlePrintFile(file.id)}>
+                            {printingFileId === file.id ? t('common.loading') : t('editor.print', 'Print')}
+                          </button>
+                        )}
                         <span style={{ fontSize: 11, color: 'var(--text-3)' }}>
                           {new Date(file.uploaded_at).toLocaleDateString()}
                         </span>
@@ -945,7 +970,7 @@ export default function TaskDetailPage() {
               {canManageTaskFiles && (
                 <div style={{ marginTop: 16 }}>
                   <DocumentEntriesField
-                    title={t('tasks.uploadMoreOriginals', 'Upload More Originals')}
+                    title={t('common.upload', 'Upload')}
                     subtitle={t('tasks.uploadMoreOriginalsSubtitle', 'Keep each original linked to its exact type and document name')}
                     entries={originalDocumentEntries}
                     categories={documentCatalog.categories}
@@ -1112,7 +1137,7 @@ export default function TaskDetailPage() {
                     onClick={() => navigate(`/tasks/${id}/editor`)}
                     disabled={actionLoading}
                   >
-                    {user.role === 'reception' ? t('editor.receptionTitle', 'Documents and printing') : t('tasks.openEditor')}
+                    {user.role === 'reception' ? t('editor.printTranslation', 'Print translation') : t('tasks.openEditor')}
                   </button>
                 )}
 

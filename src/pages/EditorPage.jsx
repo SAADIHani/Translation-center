@@ -671,6 +671,10 @@ function EditorTaskPage({ id }) {
     const request = ++currentRequest.current;
     try {
       const data = await api.getTask(id);
+      if (data.read_only) {
+        navigate(`/tasks/${id}`, { replace: true });
+        return null;
+      }
       if (request !== currentRequest.current) return null;
       setTask(data);
       return data;
@@ -809,6 +813,7 @@ function EditorTaskPage({ id }) {
       </div>
 
       <div className="editor-layout editor-layout-commands">
+        <div className="editor-inline-note">{t('tasks.creationDate')}: {new Date(task.created_at).toLocaleDateString()}</div>
         <section className="editor-command-surface">
           <div className="editor-command-header">
             <div>

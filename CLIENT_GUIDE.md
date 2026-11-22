@@ -39,12 +39,12 @@ Le point d'entrée et de sortie du bureau. Peut :
 - imprimer/remettre les documents traduits
 
 ### Traducteur
-Voit uniquement **ses propres tâches**. Peut :
+Voit **toutes les tâches** et leurs détails. Peut :
 - consulter les tâches qui lui sont attribuées
 - ouvrir l'éditeur intégré pour travailler sur la traduction
 - mettre en pause une traduction en cours, puis la reprendre pour pouvoir la soumettre
 - soumettre la traduction terminée pour relecture
-- rechercher une tâche non attribuée avec **Rechercher dans toutes les tâches** dans la liste ; les résultats de référence donnent les informations essentielles sans ouvrir le dossier
+- rechercher les tâches des autres personnes dans la même liste ; ces tâches restent en lecture seule, sans accès à leurs fichiers de travail ni à leurs opérations financières
 
 ### Senior (Relecteur / Validateur)
 Responsable de la qualité. Peut :
@@ -124,6 +124,8 @@ Les rapports globaux sont accessibles à l’administration et aux seniors :
 
 Les exports sont en français. Le **rapport individuel** est disponible en PDF pour chaque administrateur, senior ou traducteur, selon la date de soumission ou de validation. Chaque traducteur peut exporter son propre rapport. Les rapports globaux comprennent aussi les **clients avec un solde à payer** et les **livraisons prévues ou remises au transporteur**, par mois.
 
+Pour un senior, les **traductions personnelles** et les **corrections des traductions des autres** ont des sections et des PDF séparés. Le rapport de livraison indique la création de la tâche, la date de livraison prévue ou réelle, le montant payé et le reste à payer.
+
 Idéal pour les revues mensuelles ou la prise de décision (recrutement, tarification, etc.).
 
 ---
@@ -162,6 +164,8 @@ Chaque tâche peut avoir :
 Le logiciel sait ouvrir ces fichiers directement depuis l'interface (bouton « ouvrir le dossier ») pour que les utilisateurs n'aient pas à chercher dans l'explorateur Windows.
 
 Depuis les détails d’une tâche, la réception peut ouvrir **Documents et impression** pour imprimer la traduction ou un original depuis l’application de bureau. Si le fichier s’ouvre dans une visionneuse, utilisez **Ctrl+P** (**Cmd+P** sur Mac).
+
+Le bouton **Imprimer** est également disponible à côté de chaque fichier dans les détails de la tâche. Les sauvegardes Word sont contrôlées par le suivi des fichiers et par une vérification périodique. Le suivi reprend après une nouvelle connexion sur le même poste ; gardez Tradexa ouvert pour envoyer les sauvegardes au serveur.
 
 Un éditeur intégré permet aussi de travailler sur la traduction sans avoir à ouvrir Word.
 

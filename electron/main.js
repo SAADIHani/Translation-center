@@ -1496,6 +1496,45 @@ app.on('will-quit', (event) => {
 });
 
 // ── IPC: open file dialog ────────────────────────────────────────────────────
+ipcMain.handle('window:focusInput', (event) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame
+    || mainWindow.isDestroyed() || !mainWindow.isFocused()) return false;
+  // Repair the native/renderer focus disagreement left by older JS dialogs.
+  if (isWindows) mainWindow.blur();
+  mainWindow.focus();
+  mainWindow.webContents.focus();
+  return true;
+});
+
+let confirmationOpen = false;
+ipcMain.handle('dialog:confirmAction', async (event, payload = {}) => {
+  const owner = mainWindow;
+  if (event.sender !== owner?.webContents || event.senderFrame !== event.sender.mainFrame
+    || confirmationOpen || owner.isDestroyed() || typeof payload.message !== 'string') return false;
+  confirmationOpen = true;
+  try {
+    const result = await dialog.showMessageBox(owner, {
+      type: 'question',
+      title: APP_DISPLAY_NAME,
+      message: payload.message.slice(0, 8000),
+      buttons: [
+        String(payload.cancelLabel || 'Cancel').slice(0, 80),
+        String(payload.confirmLabel || 'Confirm').slice(0, 80),
+      ],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    return result.response === 1;
+  } catch (error) {
+    logMain('dialog:confirmation-error', formatErrorForLogs(error), 'warn');
+    return false;
+  } finally {
+    confirmationOpen = false;
+    if (!owner.isDestroyed() && owner.isFocused()) owner.webContents.focus();
+  }
+});
+
 ipcMain.handle('dialog:openFile', async (_event, filters) => {
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openFile'],

@@ -181,6 +181,48 @@ async function recordCurrentFile(target, local, fileHash, uploadedAt) {
 const watchedTranslations = new Map();
 const syncListeners = new Map();
 let desktopSyncListenersInstalled = false;
+const WATCH_STORAGE_KEY = 'tc_translation_watches_v1';
+let activeWorkspaceUserId = null;
+
+function readRememberedWatches() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(WATCH_STORAGE_KEY) || '[]');
+    return Array.isArray(saved) ? saved : [];
+  } catch { return []; }
+}
+
+function rememberWatch(entry) {
+  const saved = readRememberedWatches().filter((item) => item.key !== entry.key || item.userId !== entry.userId);
+  saved.push({ key: entry.key, taskId: entry.taskId, absPath: entry.absPath, userId: entry.userId });
+  localStorage.setItem(WATCH_STORAGE_KEY, JSON.stringify(saved));
+}
+
+export async function resumeTranslationWorkspaceWatches(userId) {
+  activeWorkspaceUserId = userId;
+  if (!window.electronAPI?.readClientFile) return;
+  const token = localStorage.getItem('tc_token');
+  for (const saved of readRememberedWatches()) {
+    if (saved.userId !== userId || saved.key !== getSyncKey(saved.taskId)) continue;
+    if (token !== localStorage.getItem('tc_token')) return;
+    try {
+      await watchTranslationWorkspace({ ...saved, userId });
+    } catch (error) {
+      window.dispatchEvent(new CustomEvent('translation-sync:error', {
+        detail: { taskId: saved.taskId, message: error.message },
+      }));
+    }
+  }
+}
+
+async function checkWatchedFile(entry) {
+  if (entry.checking || entry.scheduled || !isCurrentSession(entry)) return;
+  entry.checking = true;
+  try {
+    const local = await window.electronAPI.readClientFile(entry.absPath);
+    if (!local?.ok || local.hash !== local.meta?.syncedHash) scheduleWatchedSync(entry);
+  } catch { scheduleWatchedSync(entry); }
+  finally { entry.checking = false; }
+}
 
 function setSyncStatus(entry, status, error) {
   if (!entry || watchedTranslations.get(entry.key) !== entry) return;
@@ -215,8 +257,10 @@ function isCurrentSession(entry) {
 }
 
 export function stopTranslationWorkspaceWatches() {
+  activeWorkspaceUserId = null;
   for (const entry of watchedTranslations.values()) {
     clearTimeout(entry.retry);
+    clearInterval(entry.poll);
     window.electronAPI?.unwatchFile(entry.key).catch(() => {});
   }
   watchedTranslations.clear();
@@ -248,7 +292,6 @@ async function syncPendingTranslationChanges(taskId, entry) {
     setSyncStatus(entry, 'saving');
     const result = await uploadLocalTranslation(target, local, file.file_hash);
     if (result) {
-      setSyncStatus(entry, 'saved');
       return {
         ...task,
         files: task.files.map((item) => item !== file ? item : {
@@ -267,7 +310,23 @@ async function syncPendingTranslationChanges(taskId, entry) {
 async function syncWithStatus(taskId) {
   const entry = watchedTranslations.get(getSyncKey(taskId));
   try {
-    const task = await syncPendingTranslationChanges(taskId, entry);
+    let task;
+    let stillDirty = false;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      task = await syncPendingTranslationChanges(taskId, entry);
+      if (!entry || !isCurrentSession(entry)) break;
+      const local = await window.electronAPI.readClientFile(entry.absPath);
+      if (!local?.ok) throw new Error(local?.error || 'The Word save has not finished yet.');
+      stillDirty = local.hash !== local.meta?.syncedHash;
+      if (!stillDirty) {
+        if (entry.status.status === 'saving') setSyncStatus(entry, 'saved');
+        break;
+      }
+    }
+    if (stillDirty && entry) {
+      setSyncStatus(entry, 'saving');
+      throw new Error('Word has more changes waiting to sync. Please wait for Saved to the server.');
+    }
     if (entry && (entry.status.status === 'error' || entry.status.status === 'saving')) {
       setSyncStatus(entry, 'watching');
     }
@@ -306,7 +365,7 @@ function scheduleWatchedSync(entry) {
   });
 }
 
-export async function watchTranslationWorkspace({ taskId, absPath, onStatus }) {
+export async function watchTranslationWorkspace({ taskId, absPath, onStatus, userId }) {
   const key = getSyncKey(taskId);
   if (!desktopSyncListenersInstalled) {
     window.electronAPI.onFileChanged(({ taskId: watchKey, absPath: changedPath }) => {
@@ -322,12 +381,7 @@ export async function watchTranslationWorkspace({ taskId, absPath, onStatus }) {
       // Catch a save missed by the filesystem watcher when returning from Word.
       watchedTranslations.forEach((entry) => {
         if (!isCurrentSession(entry) || entry.scheduled) return;
-        const target = getLocalTarget(entry.taskId, undefined, entry.absPath.split(/[\\/]/).pop());
-        window.electronAPI.getClientFile(target).then((local) => {
-          if (local?.error || (local?.exists && local.hash !== local.meta?.syncedHash)) {
-            scheduleWatchedSync(entry);
-          }
-        }).catch(() => scheduleWatchedSync(entry));
+        void checkWatchedFile(entry);
       });
     });
     desktopSyncListenersInstalled = true;
@@ -336,16 +390,24 @@ export async function watchTranslationWorkspace({ taskId, absPath, onStatus }) {
   let entry = watchedTranslations.get(key);
   if (!entry || entry.absPath !== absPath || !isCurrentSession(entry)) {
     clearTimeout(entry?.retry);
+    clearInterval(entry?.poll);
     entry = {
-      key, taskId, absPath, token: localStorage.getItem('tc_token'),
+      key, taskId, absPath, userId: userId ?? activeWorkspaceUserId, token: localStorage.getItem('tc_token'),
       status: { status: 'watching', savedAt: null },
     };
     watchedTranslations.set(key, entry);
     entry.ready = window.electronAPI.watchFile(key, absPath).then((result) => {
       if (!result?.ok) throw new Error(result?.error || 'Could not watch the Word file');
+      if (watchedTranslations.get(key) !== entry || !isCurrentSession(entry)) return;
+      rememberWatch(entry);
       setSyncStatus(entry, 'watching');
+      // A filesystem event can be missed during Word's replace/rename save.
+      // Poll hashes as a second path, including while another task is open.
+      entry.poll = setInterval(() => { void checkWatchedFile(entry); }, 5000);
       scheduleWatchedSync(entry);
     }).catch((error) => {
+      clearInterval(entry.poll);
+      window.electronAPI.unwatchFile(key).catch(() => {});
       if (watchedTranslations.get(key) === entry) watchedTranslations.delete(key);
       throw error;
     });

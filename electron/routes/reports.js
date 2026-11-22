@@ -32,7 +32,18 @@ router.get('/workers/:id/pdf', (req, res) => {
     const db = getDb();
     const worker = db.prepare("SELECT id,name,role FROM users WHERE id=? AND role IN ('admin','senior','translator')").get(req.params.id);
     if (!worker) return res.sendStatus(404);
-    const { tasks, total, documents, uncountedTasks } = workerReport(db, worker, period);
+    if (req.query.section && !['translation', 'correction'].includes(req.query.section)) {
+      return res.status(400).json({ error: 'Section de rapport inconnue.' });
+    }
+    const { tasks, ownTranslations, corrections } = workerReport(db, worker, period);
+    const section = req.query.section;
+    const reportRows = worker.role !== 'senior' ? tasks
+      : section === 'translation' ? ownTranslations
+        : section === 'correction' ? corrections : [...ownTranslations, ...corrections];
+    const uniqueTasks = [...new Map(reportRows.map((task) => [task.id, task])).values()];
+    const total = uniqueTasks.length;
+    const documents = uniqueTasks.reduce((sum, task) => sum + Number(task.document_count || 0), 0);
+    const uncountedTasks = uniqueTasks.filter((task) => task.document_count == null).length;
     const pdf = startPdf(res, `rapport-individuel-${worker.id}.pdf`, 'Rapport individuel de travail', periodTitle(period));
     printSummary(pdf, [
       `${worker.name} — ${roles[worker.role]}`,
@@ -40,12 +51,23 @@ router.get('/workers/:id/pdf', (req, res) => {
       ...(uncountedTasks ? [`Tâches sans nombre de documents renseigné : ${uncountedTasks}`] : []),
       'Période basée sur la date de soumission ou de validation. Une tâche compte une seule fois.',
     ]);
-    printTable(pdf, [
-      ['N°', 5], ['Client', 17], ['Date du travail', 11], ['Travail effectué', 14],
-      ['Langues', 17], ['Documents', 22], ['Nombre', 8], ['Statut actuel', 12],
-    ], tasks.map((task) => [task.id, task.client_name, simpleDate(task.done_on || task.done_at),
-      task.work_types.map(type => type === 'translation' ? 'Traduction' : 'Validation').join(' et '),
-      languagePairs(task), task.documents, task.document_count, statuses[task.status] || task.status]));
+    const sections = worker.role === 'senior'
+      ? [
+        ...(!section || section === 'translation' ? [['Traductions personnelles', ownTranslations]] : []),
+        ...(!section || section === 'correction' ? [['Corrections des traductions des autres', corrections]] : []),
+      ]
+      : [['Travaux réalisés', tasks]];
+    for (const [title, rows] of sections) {
+      printSummary(pdf, [
+        `${title} : ${rows.length} tâches — ${rows.reduce((sum, row) => sum + Number(row.document_count || 0), 0)} documents`,
+      ]);
+      printTable(pdf, [
+        ['N°', 5], ['Client', 16], ['Création', 10], ['Date du travail', 11],
+        ['Langues', 17], ['Documents', 22], ['Nombre', 8], ['Statut actuel', 12],
+      ], rows.map((task) => [task.id, task.client_name, simpleDate(task.created_at), simpleDate(task.done_on || task.done_at),
+        languagePairs(task), task.documents, task.document_count, statuses[task.status] || task.status]));
+      pdf.doc.moveDown();
+    }
     return pdf.doc.end();
   } catch (error) { return sendReportError(res, error); }
 });
@@ -91,11 +113,11 @@ router.get('/delivery', (req, res) => {
       'La date prévue est la date de retrait, ou la date de création à défaut.',
     ]);
     printTable(pdf, [
-      ['N°', 5], ['Client', 15], ['Transporteur', 13], ['Date', 10], ['Livraison', 14],
-      ['Langues', 14], ['Documents', 19], ['Nombre', 6], ['Frais', 9],
-    ], tasks.map((task) => [task.id, task.client_name, task.company, simpleDate(task.delivery_date),
+      ['N°', 4], ['Client', 12], ['Transporteur', 10], ['Création', 9], ['Date de livraison', 9], ['Livraison', 10],
+      ['Langues', 11], ['Documents', 16], ['Nombre', 5], ['Frais livraison', 8], ['Payé', 8], ['Restant', 8],
+    ], tasks.map((task) => [task.id, task.client_name, task.company, simpleDate(task.created_at), simpleDate(task.delivery_date),
       task.delivery_status === 'sent' ? 'Remise au transporteur' : 'À envoyer',
-      languagePairs(task), task.documents, task.document_count, formatMoney(task.delivery_fee)]));
+      languagePairs(task), task.documents, task.document_count, formatMoney(task.delivery_fee), formatMoney(task.paid), formatMoney(task.remaining)]));
     return pdf.doc.end();
   } catch (error) { return sendReportError(res, error); }
 });

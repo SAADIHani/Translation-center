@@ -79,6 +79,15 @@ export function IndividualReport({ from, to, selfOnly, exporting, onExport }) {
           >
             {busy ? t('common.loading') : t('reports.exportPDF')}
           </button>
+          {selected.role === 'senior' && ['translation', 'correction'].map((section) => (
+            <button key={section} type="button" className="btn btn-ghost btn-sm"
+              disabled={Boolean(exporting) || !periodValid}
+              onClick={() => onExport('individual',
+                `/reports/workers/${selected.id}/pdf?${new URLSearchParams({ from, to, section })}`,
+                `rapport-senior-${section}-${selected.id}.pdf`)}>
+              {t(`reports.seniorSections.${section}`)} · PDF
+            </button>
+          ))}
         </div>
       )}
       {!periodValid && <p role="alert">{t('reports.invalidDates')}</p>}
@@ -145,16 +154,20 @@ function DeliveryReport({ refreshKey, exporting, onExport, formatLanguages }) {
         </div>
       </div>
       <ReportTable key={month} data={data} headers={[
-        '#', t('tasks.client'), t('tasks.deliveryCompany'), t('reports.deliveryDate'),
+        '#', t('tasks.client'), t('tasks.deliveryCompany'), t('tasks.creationDate'), t('reports.deliveryDate'),
         t('reports.deliveryState'), t('tasks.languages'), t('tasks.files'), t('tasks.documentCount'),
+        t('tasks.paidTotal'), t('tasks.remaining'),
       ]} renderRow={(row) => (
         <tr key={row.id}>
           <td>#{row.id}</td><td className="font-bold">{row.client_name}</td><td>{row.company || '—'}</td>
+          <td>{displayDate(row.created_at?.slice(0, 10))}</td>
           <td>{displayDate(row.delivery_date)}</td>
           <td style={{ color: STATUS_COLORS[row.delivery_status] }}>{t(`reports.deliveryStatuses.${row.delivery_status}`)}</td>
           <td>{formatLanguages(row)}</td>
           <td><div dir="auto" style={{ minWidth: 120, maxWidth: 300, overflowWrap: 'anywhere' }}>{row.documents || '—'}</div></td>
           <td>{row.document_count ?? t('tasks.countUnknown')}</td>
+          <td>{Number(row.paid || 0).toLocaleString(i18n.resolvedLanguage)} {t('common.currency')}</td>
+          <td>{Number(row.remaining || 0).toLocaleString(i18n.resolvedLanguage)} {t('common.currency')}</td>
         </tr>
       )} />
     </section>

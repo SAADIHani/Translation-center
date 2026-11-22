@@ -166,7 +166,7 @@
     "uploadFile": "Upload Document",
     "uploadFiles": "Upload Documents",
     "uploadFilesOptional": "Upload Documents (Optional)",
-    "uploadMoreOriginals": "Upload More Originals",
+    "uploadMoreOriginals": "Upload",
     "originalsUploaded": "Original documents uploaded",
     "originalFileTooLarge": "“{{name}}” exceeds the 25 MB limit per file.",
     "originalUploadProgress": "{{uploaded}} of {{total}} files uploaded",
@@ -379,6 +379,7 @@
     "searchPlaceholder": "Search by name or email..."
   },
   "reports": {
+    "seniorSections": { "translation": "Own translations", "correction": "Corrections of others’ work" },
     "individualTitle": "Individual work report",
     "individualHelp": "Download a detailed French PDF of completed work and document counts. The period uses submission and approval dates.",
     "worker": "Team member",

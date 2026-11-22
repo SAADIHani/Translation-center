@@ -187,6 +187,7 @@ function TaskQueueCard({ task, isMine, claiming, onClaim, onOpen, t }) {
           <div style={{ display: 'flex', gap: 16, fontSize: 12, color: 'var(--text-3)' }}>
             <span>{summarizeTranslationPairs(task)}</span>
             <span>🕐 {formatDeadlineForDisplay(task.deadline)}</span>
+            <span>{t('tasks.creationDate')}: {formatDeadlineForDisplay(task.created_at)}</span>
             {task.assigned_to_name && <span>👤 {capitalizeFirst(task.assigned_to_name)}</span>}
           </div>
         </div>

@@ -1,3 +1,4 @@
+import { confirmAction } from '../utils/confirmAction';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -23,10 +24,10 @@ const DIRECTORY_PAGE_SIZE = 8;
 const HISTORY_PAGE_SIZE = 6;
 
 function getSharedTranslationTask(tasks = []) {
-  return tasks.find((task) => task.status === 'completed')
-    || tasks.find((task) => task.status !== 'cancelled')
-    || tasks[0]
-    || null;
+  const newest = [...tasks].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || Number(b.id) - Number(a.id));
+  return newest.find((task) => !['completed', 'cancelled'].includes(task.status))
+    || newest.find((task) => task.status !== 'cancelled')
+    || newest[0] || null;
 }
 
 function ClientModal({ client, clients, onSelectExisting, onClose, onSave }) {
@@ -219,7 +220,7 @@ export default function ClientsPage() {
   }
 
   async function handleDeleteClient(client) {
-    if (!window.confirm(t('clients.deleteConfirm', { name: client.full_name }))) return;
+    if (!await confirmAction(t('clients.deleteConfirm', { name: client.full_name }))) return;
     try {
       await api.deleteClient(client.id);
       addToast(t('clients.deleted', 'Client deleted'), 'success');
@@ -479,6 +480,7 @@ export default function ClientsPage() {
                             <th>#</th>
                             <th>{t('tasks.languages')}</th>
                             <th>{t('tasks.status')}</th>
+                            <th>{t('tasks.creationDate')}</th>
                             <th>{t('tasks.deadline')}</th>
                             <th>{t('common.actions')}</th>
                           </tr>
@@ -489,6 +491,7 @@ export default function ClientsPage() {
                               <td className="font-bold">#{String(task.id).padStart(4, '0')}</td>
                               <td>{summarizeTranslationPairs(task)}</td>
                               <td><StatusBadge status={task.status} /></td>
+                              <td>{formatDeadlineForDisplay(task.created_at)}</td>
                               <td>{formatDeadlineForDisplay(task.deadline)}</td>
                               <td>
                                 <button className="btn btn-ghost btn-sm" onClick={() => navigate(`/tasks/${task.id}`)}>

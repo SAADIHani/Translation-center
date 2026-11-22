@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { forwardRef, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 function EyeIcon({ visible }) {
@@ -56,18 +56,24 @@ function EyeIcon({ visible }) {
   );
 }
 
-export default function PasswordInput({
+const PasswordInput = forwardRef(function PasswordInput({
   className = 'input',
   disabled = false,
   ...props
-}) {
+}, forwardedRef) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
+  const inputRef = useRef(null);
 
   return (
     <div className="password-input-wrap">
       <input
         {...props}
+        ref={(node) => {
+          inputRef.current = node;
+          if (typeof forwardedRef === 'function') forwardedRef(node);
+          else if (forwardedRef) forwardedRef.current = node;
+        }}
         className={className}
         disabled={disabled}
         type={visible ? 'text' : 'password'}
@@ -75,7 +81,11 @@ export default function PasswordInput({
       <button
         type="button"
         className="password-toggle-btn"
-        onClick={() => setVisible((current) => !current)}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => {
+          setVisible((current) => !current);
+          inputRef.current?.focus();
+        }}
         disabled={disabled}
         aria-label={visible
           ? t('common.hidePassword', 'Hide password')
@@ -88,4 +98,6 @@ export default function PasswordInput({
       </button>
     </div>
   );
-}
+});
+
+export default PasswordInput;

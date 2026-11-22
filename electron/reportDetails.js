@@ -58,9 +58,15 @@ function workerReport(db, worker, { from, to }) {
     byTask.set(record.id, { ...record, work_types: [record.work_type] });
   }
   const tasks = attachTranslationPairs(db, [...byTask.values()]);
+  const ownTranslations = attachTranslationPairs(db, records.filter((row) => row.work_type === 'translation'));
+  const hasOwnTranslation = db.prepare("SELECT 1 FROM task_work_records WHERE task_id=? AND user_id=? AND work_type='translation'");
+  const corrections = attachTranslationPairs(db, records.filter((row) => row.work_type === 'review'
+    && !hasOwnTranslation.get(row.id, worker.id)));
   return {
     worker,
     tasks,
+    ownTranslations,
+    corrections,
     total: tasks.length,
     documents: tasks.reduce((sum, task) => sum + Number(task.document_count || 0), 0),
     uncountedTasks: tasks.filter(({ document_count }) => document_count == null).length,
@@ -112,7 +118,11 @@ function deliveryTasks(db, month) {
   return attachTranslationPairs(db, db.prepare(`
     WITH deliveries AS (
       SELECT t.id, t.client_name, t.status, t.source_language, t.target_language,
-        t.document_count, t.deadline, t.completed_at, t.delivery_fee,
+        t.document_count, t.created_at, t.deadline, t.completed_at, t.delivery_fee, t.total_price,
+        COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.task_id=t.id),
+          CASE WHEN t.advance_confirmed=1 THEN t.advance_amount END, 0) AS paid,
+        MAX(0, COALESCE(t.total_price, 0) - COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.task_id=t.id),
+          CASE WHEN t.advance_confirmed=1 THEN t.advance_amount END, 0)) AS remaining,
         dc.name AS company,
         CASE WHEN t.status='completed' THEN 'sent' ELSE 'planned' END AS delivery_status,
         CASE WHEN t.status='completed' THEN DATE(t.completed_at, 'localtime')

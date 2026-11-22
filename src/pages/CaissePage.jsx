@@ -1,3 +1,4 @@
+import { confirmAction } from '../utils/confirmAction';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -221,7 +222,7 @@ export default function CaissePage() {
   }, [subscribe, fetchAll]);
 
   async function handleDeleteExpense(id) {
-    if (!window.confirm('Supprimer cette dépense ?')) return;
+    if (!await confirmAction('Supprimer cette dépense ?')) return;
     setDeletingId(id);
     try {
       await api.deleteExpense(id);

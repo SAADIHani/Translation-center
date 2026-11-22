@@ -1,3 +1,4 @@
+import { confirmAction } from '../utils/confirmAction';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
@@ -203,7 +204,7 @@ export default function ParametersPage() {
   }
 
   async function handleRotateSecret() {
-    if (!window.confirm(t('parameters.rotateSecretConfirm'))) return;
+    if (!await confirmAction(t('parameters.rotateSecretConfirm'))) return;
     setSecretBusy(true);
     try {
       const r = await api.rotateInstallSecret();
@@ -253,7 +254,7 @@ export default function ParametersPage() {
     const file = e.target.files?.[0];
     e.target.value = ''; // allow re-picking same file
     if (!file) return;
-    if (!window.confirm(t('parameters.restoreConfirm', { name: file.name }))) return;
+    if (!await confirmAction(t('parameters.restoreConfirm', { name: file.name }))) return;
     setRestoreBusy(true);
     try {
       const fd = new FormData();
@@ -433,7 +434,7 @@ export default function ParametersPage() {
   }
 
   async function handleDeleteDeliveryCompany(company) {
-    if (!window.confirm(t('parameters.deleteDeliveryCompanyConfirm', { name: company.name }))) return;
+    if (!await confirmAction(t('parameters.deleteDeliveryCompanyConfirm', { name: company.name }))) return;
     setDeliveryBusy(true);
     try {
       await api.deleteDeliveryCompany(company.id);
@@ -495,7 +496,7 @@ export default function ParametersPage() {
   }
 
   async function handleDeleteDocumentType(item) {
-    if (!window.confirm(t('parameters.deleteDocumentTypeConfirm', { name: item.name, defaultValue: `Delete "${item.name}"?` }))) {
+    if (!await confirmAction(t('parameters.deleteDocumentTypeConfirm', { name: item.name, defaultValue: `Delete "${item.name}"?` }))) {
       return;
     }
     setDocumentTypeBusy(true);
@@ -831,8 +832,8 @@ export default function ParametersPage() {
               <button
                 className="btn btn-ghost"
                 type="button"
-                onClick={() => {
-                  if (window.confirm(t('parameters.resetConnectionConfirm'))) {
+                onClick={async () => {
+                  if (await confirmAction(t('parameters.resetConnectionConfirm'))) {
                     resetConnection();
                   }
                 }}

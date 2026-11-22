@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../context/AuthContext';
@@ -18,6 +18,23 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [usersLoading, setUsersLoading] = useState(true);
+  const passwordRef = useRef(null);
+  const nativeFocusRepaired = useRef(false);
+  const focusRepairPending = useRef(false);
+
+  const focusPassword = useCallback(async () => {
+    if (focusRepairPending.current) return;
+    focusRepairPending.current = true;
+    try {
+      if (!nativeFocusRepaired.current || !document.hasFocus()) {
+        const focused = await window.electronAPI?.focusInput?.().catch(() => false);
+        if (focused) nativeFocusRepaired.current = true;
+      }
+      if (document.hasFocus()) passwordRef.current?.focus({ preventScroll: true });
+    } finally {
+      focusRepairPending.current = false;
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -36,7 +53,7 @@ export default function LoginPage() {
         setSelectedUserId(preferredUserId);
       } catch (err) {
         if (cancelled) return;
-        setError(t('login.usersLoadError'));
+        setError(i18n.t('login.usersLoadError'));
       } finally {
         if (!cancelled) setUsersLoading(false);
       }
@@ -44,12 +61,25 @@ export default function LoginPage() {
 
     loadUsers();
     return () => { cancelled = true; };
-  }, [t]);
+  }, []);
+
+  useEffect(() => {
+    if (usersLoading || !selectedUserId) return undefined;
+    // Once an account is available, focus the password instead of the select
+    // that was disabled while accounts loaded.
+    void focusPassword();
+    const onFocus = () => {
+      if (document.activeElement === document.body) void focusPassword();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [usersLoading, selectedUserId, focusPassword]);
 
   const selectedUser = users.find((user) => String(user.id) === selectedUserId);
 
   async function handleSubmit(e) {
     e.preventDefault();
+    if (loading) return;
     if (!selectedUserId) {
       setError(t('login.selectUserError'));
       return;
@@ -62,6 +92,7 @@ export default function LoginPage() {
       navigate('/');
     } catch (err) {
       setError(t('login.error'));
+      void focusPassword();
     } finally {
       setLoading(false);
     }
@@ -90,14 +121,18 @@ export default function LoginPage() {
 
           <form onSubmit={handleSubmit}>
             <div className="form-group">
-              <label className="form-label">{t('login.username')}</label>
+              <label className="form-label" htmlFor="login-user">{t('login.username')}</label>
               <select
+                id="login-user"
                 className="form-select login-user-select"
                 value={selectedUserId}
-                onChange={(e) => setSelectedUserId(e.target.value)}
+                onChange={(e) => {
+                  setPassword('');
+                  setError('');
+                  setSelectedUserId(e.target.value);
+                }}
                 disabled={usersLoading || users.length === 0}
                 required
-                autoFocus
               >
                 <option value="">
                   {usersLoading ? t('login.loadingUsers') : t('login.usernamePlaceholder')}
@@ -129,10 +164,19 @@ export default function LoginPage() {
             </div>
 
             <div className="form-group">
-              <label className="form-label">{t('login.password')}</label>
+              <label className="form-label" htmlFor="login-password">{t('login.password')}</label>
               <PasswordInput
+                ref={passwordRef}
+                id="login-password"
+                name="password"
+                autoComplete="current-password"
+                autoCapitalize="none"
+                spellCheck={false}
                 className="form-input"
                 value={password}
+                onPointerDown={() => {
+                  if (!document.hasFocus()) void focusPassword();
+                }}
                 onChange={e => setPassword(e.target.value)}
                 placeholder={t('login.password')}
                 required

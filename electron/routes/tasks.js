@@ -40,7 +40,8 @@ router.use((req, res, next) => {
   const id = req.path.match(/^\/(\d+)(?:\/|$)/)?.[1];
   if (id) {
     const task = getDb().prepare('SELECT * FROM tasks WHERE id=?').get(id);
-    if (task && !canAccessTask(req.user, task)) return res.status(403).json({ error: 'Forbidden' });
+    const viewingDetails = req.method === 'GET' && /^\/\d+\/?$/.test(req.path) && req.user.role === 'translator';
+    if (task && !viewingDetails && !canAccessTask(req.user, task)) return res.status(403).json({ error: 'Forbidden' });
   }
   captureUndo(getDb(), req, res, next);
 });
@@ -489,10 +490,7 @@ router.get('/', (req, res) => {
   const params = [];
 
   // Assigned tasks and submitted work remain visible throughout the workflow.
-  if (role === 'translator') {
-    sql += ` AND (t.assigned_to = ? OR EXISTS (SELECT 1 FROM task_work_records w WHERE w.task_id=t.id AND w.user_id=? AND w.work_type='translation'))`;
-    params.push(userId, userId);
-  }
+  // Translators can browse every task. Work and file mutations remain assigned.
 
   // Admin, reception, and senior: see all tasks (no extra filter)
 
@@ -606,7 +604,13 @@ router.get('/:id', (req, res) => {
     ? db.prepare('SELECT * FROM clients WHERE id=?').get(task.client_id)
     : null;
 
-  res.json(taskResponseForRole({ ...task, client, files, history, feedbacks, payments, undo_action: getUndoAction(db, task.id, req.user) }, req.user));
+  const readOnly = req.user.role === 'translator' && !canAccessTask(req.user, task);
+  res.json(taskResponseForRole({
+    ...task, read_only: readOnly, client: readOnly ? null : client,
+    files: readOnly ? files.map(({ file_path, ...file }) => file) : files,
+    history, feedbacks: readOnly ? [] : feedbacks, payments,
+    undo_action: readOnly ? null : getUndoAction(db, task.id, req.user),
+  }, req.user));
 });
 
 router.patch('/:id/undo', (req, res) => {

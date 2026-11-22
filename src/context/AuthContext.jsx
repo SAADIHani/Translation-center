@@ -2,13 +2,17 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { api } from '../api';
 import i18n from '../i18n';
 import { applyStoredTheme, applyTheme } from '../utils/theme';
-import { stopTranslationWorkspaceWatches } from '../utils/translationWorkspace';
+import { resumeTranslationWorkspaceWatches, stopTranslationWorkspaceWatches } from '../utils/translationWorkspace';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (user?.id) void resumeTranslationWorkspaceWatches(user.id);
+  }, [user?.id]);
 
   useEffect(() => {
     applyStoredTheme();
